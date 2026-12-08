@@ -70,6 +70,9 @@ curl -X POST http://127.0.0.1:8080/manager/stop
 
 ## Ограничения
 
+- Код рассчитан на семейство Gyro: канонические имена собираются как
+  `qwen3.8-flash-next-gyro-gyro-*`. Для другого семейства поправьте
+  `Manager.CanonicalFor` в `manager\manager.cs` и поля `canonical` в `router.json`.
 - Пути в `router.json` не раскрывают переменные окружения — пишите абсолютные.
 - `clock_args`/`clock_script` нужны только для фиксации частот Tesla P100;
   на обычной карте оставьте их пустыми.

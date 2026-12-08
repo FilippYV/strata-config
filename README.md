@@ -62,6 +62,9 @@ strata doctor
 
 ## 2. Клонировать и настроить
 
+> Репозиторий приватный: попросите владельца добавить вас в Collaborators
+> (GitHub → Settings → Collaborators), иначе `git clone` вернёт 404.
+
 ```bat
 git clone https://github.com/FilippYV/strata-config C:\strata-share
 cd C:\strata-share
