@@ -1,0 +1,497 @@
+// HTTP router on the public port: catalog, forwarding with model rewrite, manager API.
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Net;
+using System.Text;
+using System.Globalization;
+using System.Text.RegularExpressions;
+using System.Threading;
+
+namespace StrataManager
+{
+  internal partial class Manager
+  {
+    private void RouterLoop()
+    {
+      while (listener.IsListening) {
+        HttpListenerContext ctx;
+        try { ctx = listener.GetContext(); }
+        catch { break; }
+        ThreadPool.QueueUserWorkItem(delegate(object o) {
+          try { Handle(ctx); }
+          catch (Exception e) { try { WriteJson(ctx, 500, "{\"error\":{\"code\":\"manager\",\"message\":\"" + Escape(e.Message) + "\"}}"); } catch { } }
+        });
+      }
+    }
+
+    private void Handle(HttpListenerContext ctx)
+    {
+      string path = ctx.Request.Url.AbsolutePath;
+
+      // the wildcard bind serves LAN/Tailscale too: those callers must present the
+      // engine key, otherwise the card catalog and the GPU would be open to the
+      // network. Loopback (the harness and the UI on this PC) keeps working as before.
+      // The dashboard shell itself is static and holds no data: it is served without
+      // the key so a remote browser can load it and enter the key for the API calls.
+      bool isDashboard = path == "/dash" || path == "/dash/";
+      try {
+        if (!isDashboard && !IPAddress.IsLoopback(ctx.Request.RemoteEndPoint.Address)) {
+          string key = Eng.ApiKey;
+          string auth = ctx.Request.Headers["Authorization"];
+          if (!string.IsNullOrEmpty(key) && auth != "Bearer " + key) {
+            WriteJson(ctx, 401, "{\"error\":{\"code\":\"unauthorized\",\"message\":\"Bearer key required for remote access\"}}");
+            return;
+          }
+        }
+      } catch { }
+
+      if (path == "/v1/models" && ctx.Request.HttpMethod == "GET") { WriteJson(ctx, 200, CatalogJson()); return; }
+      if (path.StartsWith("/manager/")) { HandleApi(ctx, path); return; }
+      if (path == "/dash" || path == "/dash/") { ServeDashboard(ctx); return; }
+      if (path == "/settings" || path == "/config" || path == "/health") {
+        // the engine's own settings endpoints: the dashboard edits sampling defaults
+        // through them, and the engine's web UI expects them on the same origin too.
+        // The engine accepts settings writes only from its own page (or trusted_origins):
+        // drop the browser's Origin/Referer so the manager's proxy counts as a direct client.
+        try { ctx.Request.Headers.Remove("Origin"); } catch { }
+        try { ctx.Request.Headers.Remove("Referer"); } catch { }
+        byte[] ep = ctx.Request.HttpMethod == "POST" ? ReadBody(ctx.Request.InputStream) : null;
+        Forward(ctx, null, ep);
+        return;
+      }
+      if (path == "/metrics" || path == "/api-monitor" || path == "/" || path == "/monitor" || path.StartsWith("/web/"))
+        { Forward(ctx, null, null); return; }
+
+      if (path.StartsWith("/v1/")) {
+        // only model traffic counts as activity: the UI ticker and the metrics poller hit
+        // the public port every second, which would keep idle eviction permanently awake
+        Touch();
+        byte[] body = ctx.Request.HttpMethod == "POST" ? ReadBody(ctx.Request.InputStream) : null;
+        Spec spec = Resolve(ExtractModel(body));
+        if (spec == null) {
+          WriteJson(ctx, 400, "{\"error\":{\"code\":\"unknown_model\",\"message\":\"no preset for the requested model id\"}}");
+          return;
+        }
+        SelectedId = spec.Id;
+        ProbeResult p = ProbeNow();
+        // a freshly started engine is cold: the first model request pays for reading the
+        // experts it needs, so run one short chat before forwarding this one (the wait is
+        // the same work the caller's prompt would do first, just off its critical path)
+        if (p != null && p.Loaded && p.Id == spec.Canonical) { EnsureWarm(spec.Canonical); Forward(ctx, spec.Canonical, body); return; }
+        if (!WaitCanonical(spec, Cfg.SwapTimeoutSeconds * 1000)) {
+          p = ProbeNow();
+          if (p != null && p.Loaded && p.Id == spec.Canonical) { EnsureWarm(spec.Canonical); Forward(ctx, spec.Canonical, body); return; }
+          ctx.Response.Headers["Retry-After"] = "10";
+          WriteJson(ctx, 503, "{\"error\":{\"code\":\"swap_timeout\",\"message\":\"model switch is still loading\"}}");
+          return;
+        }
+        EnsureWarm(spec.Canonical);
+        Forward(ctx, spec.Canonical, body);
+        return;
+      }
+
+      WriteJson(ctx, 404, "{\"error\":{\"code\":\"not_found\"}}");
+    }
+
+    private void HandleApi(HttpListenerContext ctx, string path)
+    {
+      string q = ctx.Request.Url.Query;
+      if (path == "/manager/state") { WriteJson(ctx, 200, StateJson()); return; }
+      if (path == "/manager/sampling") {
+        // the dashboard's last Chat settings, kept across restarts and browsers
+        string file = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "sampling.json");
+        if (ctx.Request.HttpMethod == "POST") {
+          byte[] body = ReadBody(ctx.Request.InputStream);
+          string text = body != null && body.Length > 0 ? Encoding.UTF8.GetString(body) : "{}";
+          try {
+            if (Json.Parse(text) == null) throw new Exception("not a JSON object");
+          } catch (Exception ex) {
+            WriteJson(ctx, 400, "{\"error\":\"" + Escape(ex.Message) + "\"}");
+            return;
+          }
+          try { File.WriteAllText(file, text); } catch (Exception ex) {
+            WriteJson(ctx, 500, "{\"error\":\"" + Escape(ex.Message) + "\"}");
+            return;
+          }
+          WriteJson(ctx, 200, "{\"ok\":true}");
+          return;
+        }
+        string saved = "{}";
+        try { if (File.Exists(file)) saved = File.ReadAllText(file); } catch { }
+        if (saved == null || saved.Trim().Length == 0) saved = "{}";
+        WriteJson(ctx, 200, saved);
+        return;
+      }
+      if (path == "/manager/start") {
+        string id = QueryValue(q, "model");
+        if (string.IsNullOrEmpty(id)) id = SelectedId;
+        RequestModel(id);
+        WriteJson(ctx, 202, "{\"ok\":true,\"requested\":\"" + Escape(id) + "\"}");
+        return;
+      }
+      if (path == "/manager/stop") { StopEngine(); WriteJson(ctx, 200, "{\"ok\":true}"); return; }
+      if (path == "/manager/cancel") {
+        bool had = CancelRequest();
+        LogLine(had ? "swap request cancelled" : "cancel: nothing queued");
+        WriteJson(ctx, 200, "{\"ok\":true,\"cancelled\":" + (had ? "true" : "false") + "}");
+        return;
+      }
+      if (path == "/manager/restart") { RestartEngine(); WriteJson(ctx, 202, "{\"ok\":true}"); return; }
+      if (path == "/manager/warmup") {
+        // manual warm-up of the loaded engine (the first model request does this by
+        // itself after a load); it may take a minute on a cold expert cache, so answer
+        // at once and let the pool thread finish it
+        string canon = Snapshot().LoadedCanonical;
+        if (string.IsNullOrEmpty(canon)) { WriteJson(ctx, 409, "{\"ok\":false,\"error\":\"engine not loaded\"}"); return; }
+        ThreadPool.QueueUserWorkItem(delegate(object o) { try { EnsureWarm(canon); } catch { } });
+        WriteJson(ctx, 202, "{\"ok\":true,\"warmup\":\"" + Escape(canon) + "\"}");
+        return;
+      }
+      if (path == "/manager/keep-warm") { SetIdle(ParseBool(QueryValue(q, "on"), IdleOn), IdleMin); WriteJson(ctx, 200, "{\"ok\":true}"); return; }
+      if (path == "/manager/idle-minutes") {
+        int n = 15;
+        int.TryParse(QueryValue(q, "n"), out n);
+        SetIdle(IdleOn, n);
+        WriteJson(ctx, 200, "{\"ok\":true}");
+        return;
+      }
+      if (path == "/manager/clock") {
+        int code = Eng.ClockLock();
+        string msg = code == 0 ? "locked" : (code == 1 ? "elevation prompt shown" : "failed");
+        LogLine("clock lock: " + msg);
+        WriteJson(ctx, code == 0 ? 200 : (code == 1 ? 202 : 502), "{\"ok\":" + (code >= 0) + ",\"exit\":" + code + ",\"state\":\"" + msg + "\"}");
+        return;
+      }
+      if (path == "/manager/reload-config") {
+        string err = ReloadFromDisk();
+        WriteJson(ctx, err.Length > 0 ? 500 : 200,
+          err.Length > 0 ? "{\"ok\":false,\"error\":\"" + Escape(err) + "\"}" : "{\"ok\":true}");
+        return;
+      }
+      if (path == "/manager/profiles") {
+        StringBuilder sb = new StringBuilder();
+        sb.Append("{\"ok\":true,\"current\":\"" + Escape(configProfile) + "\",\"profiles\":[");
+        List<string> names = ProfileNames();
+        for (int i = 0; i < names.Count; i++) {
+          if (i > 0) sb.Append(',');
+          sb.Append("\"" + Escape(names[i]) + "\"");
+        }
+        sb.Append("]}");
+        WriteJson(ctx, 200, sb.ToString());
+        return;
+      }
+      if (path == "/manager/profile") {
+        string name = Profiles.CleanName(QueryValue(q, "name"));
+        if (name.Length == 0) { WriteJson(ctx, 400, "{\"ok\":false,\"error\":\"missing ?name=\"}"); return; }
+        string act = QueryValue(q, "action");
+        string err = act == "save" ? SaveProfile(name)
+          : act == "delete" ? DeleteProfile(name)
+          : LoadProfile(name);
+        WriteJson(ctx, err.Length > 0 ? 500 : 200,
+          err.Length > 0 ? "{\"ok\":false,\"error\":\"" + Escape(err) + "\"}" : "{\"ok\":true,\"profile\":\"" + Escape(name) + "\"}");
+        return;
+      }
+      if (path == "/manager/model/args") {
+        string id = QueryValue(q, "id");
+        if (string.IsNullOrEmpty(id)) id = SelectedId;
+        Spec s = Find(id);
+        if (s == null) { WriteJson(ctx, 404, "{\"ok\":false,\"error\":\"unknown model\"}"); return; }
+        if (ctx.Request.HttpMethod == "POST") {
+          List<string> launch = new List<string>();
+          string name = null;
+          int ctxTokens = 0;
+          try {
+            string text = Encoding.UTF8.GetString(ReadBody(ctx.Request.InputStream));
+            Dictionary<string, object> d = Json.Parse(text);
+            foreach (object o in Json.List(Json.Get(d, "launch")))
+              if (o is string && ((string)o).Length > 0) launch.Add((string)o);
+            name = Json.Str(d, "name", null);
+            ctxTokens = Json.Int(d, "context", 0);
+          } catch (Exception e) {
+            WriteJson(ctx, 400, "{\"ok\":false,\"error\":\"" + Escape(e.Message) + "\"}");
+            return;
+          }
+          string err = SaveModelLaunch(s.Id, launch, name, ctxTokens);
+          WriteJson(ctx, err.Length > 0 ? 400 : 200,
+            err.Length > 0 ? "{\"ok\":false,\"error\":\"" + Escape(err) + "\"}" : "{\"ok\":true}");
+          return;
+        }
+        WriteJson(ctx, 200, ModelArgsJson(s));
+        return;
+      }
+      if (path == "/manager/model/plan") {
+        string id = QueryValue(q, "id");
+        if (string.IsNullOrEmpty(id)) id = SelectedId;
+        Spec s = Find(id);
+        if (s == null) { WriteJson(ctx, 404, "{\"ok\":false,\"error\":\"unknown model\"}"); return; }
+        OpResult r = Eng.Plan(s);
+        WriteJson(ctx, r.Ok ? 200 : 502, "{\"ok\":" + (r.Ok ? "true" : "false") +
+          ",\"seconds\":" + r.Seconds + ",\"command\":\"" + Escape(Eng.BuildArgs(s, true)) +
+          "\",\"result\":\"" + Escape(r.Message) + "\"}");
+        return;
+      }
+      WriteJson(ctx, 404, "{\"error\":{\"code\":\"not_found\"}}");
+    }
+
+    // keep-warm flag straight from the query: `?on=1`, `?on=yes`, `?on=off` all mean what
+    // they say; an absent or unknown value keeps the current setting
+    private static bool ParseBool(string raw, bool def)
+    {
+      if (string.IsNullOrEmpty(raw)) return def;
+      string s = raw.Trim().ToLowerInvariant();
+      if (s == "1" || s == "true" || s == "yes" || s == "on") return true;
+      if (s == "0" || s == "false" || s == "no" || s == "off") return false;
+      return def;
+    }
+
+    private static string QueryValue(string query, string key)
+    {
+      if (string.IsNullOrEmpty(query)) return null;
+      foreach (string part in query.TrimStart('?').Split('&')) {
+        int i = part.IndexOf('=');
+        if (i < 0) continue;
+        if (part.Substring(0, i) == key) return Uri.UnescapeDataString(part.Substring(i + 1));
+      }
+      return null;
+    }
+
+    private static byte[] ReadBody(Stream s)
+    {
+      MemoryStream ms = new MemoryStream();
+      byte[] buf = new byte[8192];
+      int n;
+      while ((n = s.Read(buf, 0, buf.Length)) > 0) ms.Write(buf, 0, n);
+      return ms.ToArray();
+    }
+
+    private static string ExtractModel(byte[] body)
+    {
+      if (body == null || body.Length == 0) return null;
+      try {
+        Dictionary<string, object> d = Json.Parse(Encoding.UTF8.GetString(body));
+        return Json.Str(d, "model", null);
+      } catch { return null; }
+    }
+
+    private static byte[] Rewrite(byte[] body, string canonical)
+    {
+      if (body == null || body.Length == 0) return body;
+      string text = Encoding.UTF8.GetString(body);
+      try {
+        Dictionary<string, object> d = Json.Parse(text);
+        if (d == null) return body;
+        object v;
+        if (!d.TryGetValue("model", out v)) return body;
+        if (v as string == canonical) return body;
+        d["model"] = canonical;
+        return Encoding.UTF8.GetBytes(Json.Ser.Serialize(d));
+      } catch {
+        return Encoding.UTF8.GetBytes(Regex.Replace(text, "\"model\"\\s*:\\s*\"[^\"]*\"", "\"model\":\"" + canonical + "\""));
+      }
+    }
+
+    private void Forward(HttpListenerContext ctx, string canonical, byte[] body)
+    {
+      int port = RouterBound ? Cfg.EnginePort : Cfg.PublicPort;
+      HttpWebRequest req = (HttpWebRequest)WebRequest.Create("http://127.0.0.1:" + port + ctx.Request.Url.PathAndQuery);
+      req.Method = ctx.Request.HttpMethod;
+      req.Timeout = 300000;
+      req.ReadWriteTimeout = 300000;
+      req.KeepAlive = true;
+      req.UserAgent = ctx.Request.UserAgent;
+      foreach (string h in ctx.Request.Headers.AllKeys) {
+        // Content-Type is set through req.ContentType; Host/Content-Length/Connection are
+        // managed by HttpWebRequest. Authorization is kept below only if the client sent one
+        if (h == "Host" || h == "Content-Length" || h == "Connection") continue;
+        if (h == "Authorization") continue;
+        try { req.Headers[h] = ctx.Request.Headers[h]; } catch { }
+      }
+      if (!string.IsNullOrEmpty(ctx.Request.ContentType)) req.ContentType = ctx.Request.ContentType;
+      // a client that authenticated itself keeps its credentials; otherwise the manager's
+      // engine key is injected
+      string clientAuth = ctx.Request.Headers["Authorization"];
+      if (!string.IsNullOrEmpty(clientAuth)) req.Headers["Authorization"] = clientAuth;
+      else if (Eng.ApiKey != null) req.Headers["Authorization"] = "Bearer " + Eng.ApiKey;
+      byte[] payload = canonical != null ? Rewrite(body, canonical) : body;
+      if (payload != null && payload.Length > 0) {
+        req.ContentLength = payload.Length;
+        Stream rs = req.GetRequestStream();
+        rs.Write(payload, 0, payload.Length);
+        rs.Close();
+      }
+      HttpWebResponse res;
+      try { res = (HttpWebResponse)req.GetResponse(); }
+      catch (WebException e) {
+        res = e.Response as HttpWebResponse;
+        if (res == null) { WriteJson(ctx, 502, "{\"error\":{\"code\":\"engine_unreachable\",\"message\":\"" + Escape(e.Message) + "\"}}"); return; }
+      }
+      ctx.Response.StatusCode = (int)res.StatusCode;
+      ctx.Response.ContentType = res.ContentType;
+      Stream src = res.GetResponseStream();
+      byte[] buf = new byte[16384];
+      int n;
+      try {
+        while ((n = src.Read(buf, 0, buf.Length)) > 0) {
+          ctx.Response.OutputStream.Write(buf, 0, n);
+          ctx.Response.OutputStream.Flush();
+        }
+      } catch (Exception) { req.Abort(); }
+      ctx.Response.Close();
+      res.Close();
+    }
+
+    private static void WriteJson(HttpListenerContext ctx, int code, string json)
+    {
+      byte[] b = Encoding.UTF8.GetBytes(json);
+      ctx.Response.StatusCode = code;
+      ctx.Response.ContentType = "application/json";
+      ctx.Response.ContentLength64 = b.Length;
+      ctx.Response.OutputStream.Write(b, 0, b.Length);
+      ctx.Response.Close();
+    }
+
+    private static string Escape(string s)
+    {
+      if (s == null) return "";
+      StringBuilder sb = new StringBuilder(s.Length + 8);
+      foreach (char ch in s) {
+        // control characters would break the JSON document, so escape them properly
+        if (ch < ' ') {
+          switch (ch) {
+            case '\b': sb.Append("\\b"); break;
+            case '\t': sb.Append("\\t"); break;
+            case '\n': sb.Append("\\n"); break;
+            case '\r': sb.Append("\\r"); break;
+            case '\f': sb.Append("\\f"); break;
+            default: sb.Append("\\u").Append(((int)ch).ToString("x4", CultureInfo.InvariantCulture)); break;
+          }
+          continue;
+        }
+        if (ch == '\\' || ch == '"') sb.Append('\\');
+        sb.Append(ch);
+      }
+      return sb.ToString();
+    }
+
+    private string ModelArgsJson(Spec s)
+    {
+      StringBuilder sb = new StringBuilder();
+      sb.Append("{\"ok\":true,\"id\":\"" + Escape(s.Id) + "\",\"preset\":\"" + Escape(s.Preset) +
+        "\",\"name\":\"" + Escape(s.Name) + "\",\"context\":" + s.Context + ",\"launch\":[");
+      for (int i = 0; i < s.Launch.Count; i++) {
+        if (i > 0) sb.Append(',');
+        sb.Append("\"" + Escape(s.Launch[i]) + "\"");
+      }
+      sb.Append("],\"command\":\"" + Escape(Eng.BuildArgs(s, false)) + "\"}");
+      return sb.ToString();
+    }
+
+    private string CatalogJson()
+    {
+      StringBuilder sb = new StringBuilder();
+      sb.Append("{\"object\":\"list\",\"data\":[");
+      bool first = true;
+      foreach (Spec s in Specs) {
+        if (!first) sb.Append(',');
+        first = false;
+        sb.Append("{\"id\":\"" + Escape(s.Id) + "\",\"object\":\"model\",\"owned_by\":\"strata-manager\"");
+        sb.Append(",\"meta\":{\"n_ctx\":" + s.Context + ",\"preset\":\"" + Escape(s.Preset) + "\"}");
+        sb.Append(",\"architecture\":{\"input_modalities\":[" + (s.Image ? "\"text\",\"image\"" : "\"text\"") + "],\"output_modalities\":[\"text\"]}");
+        // one snapshot for the whole catalog: reading the fields per model could mix
+        // two different engine states while the worker swaps
+        State st = Snapshot();
+        bool loaded = !st.CustomLoaded && st.LoadedCanonical == s.Canonical && st.LoadedDone == s.Preset;
+        sb.Append(",\"status\":{\"value\":\"" + (loaded ? "loaded" : "not-loaded") + "\"}");
+        sb.Append('}');
+      }
+      sb.Append("]}");
+      return sb.ToString();
+    }
+
+    private string StateJson()
+    {
+      State st = Snapshot();
+      StringBuilder sb = new StringBuilder();
+      sb.Append("{\"ok\":true");
+      sb.Append(",\"public_port\":" + Cfg.PublicPort + ",\"engine_port\":" + Cfg.EnginePort);
+      sb.Append(",\"router\":" + (RouterBound ? "true" : "false"));
+      sb.Append(",\"loaded_preset\":\"" + Escape(st.CustomLoaded ? null : st.LoadedDone) + "\"");
+      sb.Append(",\"custom\":" + (st.CustomLoaded ? "true" : "false"));
+      sb.Append(",\"wanted\":\"" + Escape(st.Wanted ?? "") + "\"");
+      // which preset the worker is loading right now (empty when it is idle): tells a
+      // cancelled transition apart from one that is still queued
+      sb.Append(",\"active\":\"" + Escape(ActivePreset) + "\"");
+      sb.Append(",\"swap_running\":" + (SwapRunning ? "true" : "false"));
+      sb.Append(",\"engine_state\":\"" + Escape(EngineLiveState()) + "\"");
+      sb.Append(",\"loaded_model\":\"" + Escape(st.LoadedCanonical ?? "") + "\"");
+      sb.Append(",\"context\":" + st.LoadedCtx + ",\"image\":" + (st.LoadedImage ? "true" : "false"));
+      sb.Append(",\"selected\":\"" + Escape(SelectedId) + "\"");
+      sb.Append(",\"idle_enabled\":" + (IdleOn ? "true" : "false") + ",\"idle_minutes\":" + IdleMin);
+      sb.Append(",\"warm\":" + (EngineWarm ? "true" : "false") + ",\"warmup_s\":" + WarmupSeconds);
+      sb.Append(",\"error\":\"" + Escape(st.ErrLine) + "\"");
+      sb.Append(",\"manager_mib\":" + ManagerMib.ToString("F1", CultureInfo.InvariantCulture));
+      sb.Append(",\"decode_last\":" + DecodeLast().ToString("F1", CultureInfo.InvariantCulture) + ",\"prefill_last\":" + PrefillLast().ToString("F1", CultureInfo.InvariantCulture));
+      sb.Append(",\"decode_now\":" + DecodeNow().ToString("F1", CultureInfo.InvariantCulture));
+      sb.Append(",\"host_pid\":" + hostPid + ",\"server_pid\":" + childPid + ",\"profile\":\"" + Escape(profileSlug) + "\"");
+      sb.Append(",\"config_profile\":\"" + Escape(configProfile) + "\"");
+      // hardware for the web dashboard: the engine's /metrics hardware block when it is
+      // live (empty while stopped), so the page can show VRAM/RAM/GPU without its own poll
+      sb.Append(",\"gpus\":[");
+      List<Dictionary<string, object>> dashGpus = Gpus();
+      if (dashGpus.Count == 0) {
+        // the engine's current /metrics reports the card as flat hardware fields, not as
+        // a "gpus" list: make the same shape the dashboard renders for either layout
+        Dictionary<string, object> hw = Json.Dict(Json.Get(metrics, "hardware"));
+        if (hw != null && Json.Num(hw, "gpu_mem_total", 0) > 0) {
+          Dictionary<string, object> flat = new Dictionary<string, object>();
+          flat["name"] = Json.Str(hw, "gpu_name", "GPU");
+          flat["mem_used"] = Json.Num(hw, "gpu_mem_used", 0);
+          flat["mem_total"] = Json.Num(hw, "gpu_mem_total", 0);
+          flat["util"] = Json.Num(hw, "gpu_util", 0);
+          flat["temp"] = Json.Num(hw, "gpu_temp", 0);
+          dashGpus.Add(flat);
+        }
+      }
+      for (int i = 0; i < dashGpus.Count; i++) {
+        Dictionary<string, object> g = dashGpus[i];
+        if (i > 0) sb.Append(',');
+        sb.Append("{\"name\":\"" + Escape(Json.Str(g, "name", "gpu")) + "\"");
+        sb.Append(",\"mem_used\":" + Json.Num(g, "mem_used", 0).ToString("F0", CultureInfo.InvariantCulture));
+        sb.Append(",\"mem_total\":" + Json.Num(g, "mem_total", 0).ToString("F0", CultureInfo.InvariantCulture));
+        sb.Append(",\"util\":" + Json.Num(g, "util", 0).ToString("F1", CultureInfo.InvariantCulture));
+        sb.Append(",\"temp\":" + Json.Num(g, "temp", 0).ToString("F1", CultureInfo.InvariantCulture));
+        sb.Append('}');
+      }
+      sb.Append(']');
+      sb.Append(",\"ram_used\":" + RamUsed().ToString("F0", CultureInfo.InvariantCulture));
+      sb.Append(",\"ram_total\":" + RamTotal().ToString("F0", CultureInfo.InvariantCulture));
+      sb.Append(",\"cpu\":" + CpuPct().ToString("F1", CultureInfo.InvariantCulture));
+      sb.Append(",\"log\":[");
+      List<string> tail = LogTail(6);
+      for (int i = 0; i < tail.Count; i++) { if (i > 0) sb.Append(','); sb.Append("\"" + Escape(tail[i]) + "\""); }
+      sb.Append("]}");
+      return sb.ToString();
+    }
+
+    private void ServeDashboard(HttpListenerContext ctx)
+    {
+      string file = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "dashboard.html");
+      if (!File.Exists(file)) {
+        WriteJson(ctx, 404, "{\"error\":\"dashboard.html not found\"}");
+        return;
+      }
+      try {
+        byte[] bytes = File.ReadAllBytes(file);
+        ctx.Response.StatusCode = 200;
+        ctx.Response.ContentType = "text/html; charset=utf-8";
+        ctx.Response.Headers["Cache-Control"] = "no-store";
+        ctx.Response.ContentLength64 = bytes.Length;
+        ctx.Response.OutputStream.Write(bytes, 0, bytes.Length);
+        ctx.Response.Close();
+      } catch (Exception ex) {
+        try { WriteJson(ctx, 500, "{\"error\":\"" + Escape(ex.Message) + "\"}"); } catch { }
+      }
+    }
+  }
+}

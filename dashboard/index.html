@@ -1,0 +1,125 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <title>Strata Monitor — serving telemetry</title>
+    <meta name="description" content="The Strata Monitor screen for a serving engine, with the app's own stylesheet." />
+    <meta name="color-scheme" content="light dark" />
+    <meta name="theme-color" content="#f9fafb" />
+    <script>
+      // Set the saved appearance before CSS and logo images are painted.
+      try {
+        const saved = JSON.parse(localStorage.getItem('strata.prefs.v2') || localStorage.getItem('strata.prefs.v1') || '{}');
+        const choice = saved.theme ?? 'system';
+        const theme = choice === 'dark' || (choice === 'system' && matchMedia('(prefers-color-scheme: dark)').matches) ? 'dark' : 'light';
+        document.documentElement.dataset.theme = theme;
+        document.querySelector('meta[name="theme-color"]').content = theme === 'dark' ? '#0e1113' : '#f9fafb';
+      } catch { document.documentElement.dataset.theme = 'light'; }
+    </script>
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" sizes="any" />
+    <link rel="icon" href="/favicon-16.png" type="image/png" sizes="16x16" media="(prefers-color-scheme: light)" />
+    <link rel="icon" href="/favicon-32.png" type="image/png" sizes="32x32" media="(prefers-color-scheme: light)" />
+    <link rel="icon" href="/favicon-48.png" type="image/png" sizes="48x48" media="(prefers-color-scheme: light)" />
+    <link rel="icon" href="/favicon-dark-16.png" type="image/png" sizes="16x16" media="(prefers-color-scheme: dark)" />
+    <link rel="icon" href="/favicon-dark-32.png" type="image/png" sizes="32x32" media="(prefers-color-scheme: dark)" />
+    <link rel="icon" href="/favicon-dark-48.png" type="image/png" sizes="48x48" media="(prefers-color-scheme: dark)" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <link rel="stylesheet" href="/assets/strata.css" />
+  </head>
+  <body>
+    <div class="app" id="app" data-rail="false" data-layout="desktop">
+      <aside class="nav" id="nav" aria-label="Main navigation" tabindex="-1" data-snapshot-skip>
+        <div class="nav__top">
+          <a class="nav__brand" href="/" aria-label="Strata — open Monitor">
+            <span class="brand brand--lockup nav__brand-lockup" style="width:106.583333px;height:28px" aria-hidden="true">
+              <img class="brand__img" data-variant="lockup" width="106.583333" height="28" alt="" src="/brand/strata-lockup-light.svg" />
+              <span class="brand__fallback">Strata</span>
+            </span>
+          </a>
+          <button type="button" class="nav__collapse" id="collapse-btn" aria-label="Hide sidebar" title="Hide sidebar" aria-pressed="false">
+            <svg class="st-icon" style="width:20px;height:20px" aria-hidden="true" focusable="false"><use href="/icons/sprite.svg#i-panel" /></svg>
+          </button>
+        </div>
+        <div class="nav__scroll" data-snapshot-skip>
+          <p class="small muted ws__empty">This page serves the Monitor screen of a running engine.</p>
+        </div>
+        <div class="nav__foot">
+          <button class="enginechip" id="enginechip" type="button" data-state="off" title="No model loaded" aria-label="No model loaded">
+            <span class="enginechip__family">
+              <svg class="st-icon" style="width:20px;height:20px" aria-hidden="true" focusable="false"><use href="/icons/sprite.svg#i-models" /></svg>
+              <span class="enginechip__dot"></span>
+            </span>
+            <span class="enginechip__text nav__rail-hide">
+              <span class="enginechip__title">No model loaded</span>
+              <span class="enginechip__sub">View model versions</span>
+            </span>
+          </button>
+          <a class="navitem" href="/skills" title="Skills" aria-label="Skills">
+            <svg class="st-icon" aria-hidden="true" focusable="false"><use href="/icons/sprite.svg#i-skills" /></svg>
+            <span class="navitem__text">Skills</span>
+          </a>
+          <a class="navitem" href="/monitor" title="Monitor" aria-label="Monitor" aria-current="page">
+            <svg class="st-icon" aria-hidden="true" focusable="false"><use href="/icons/sprite.svg#i-activity" /></svg>
+            <span class="navitem__text">Monitor</span>
+          </a>
+          <a class="navitem" href="/models" title="Models" aria-label="Models">
+            <svg class="st-icon" aria-hidden="true" focusable="false"><use href="/icons/sprite.svg#i-models" /></svg>
+            <span class="navitem__text">Models</span>
+          </a>
+          <div class="nav__bottom">
+            <button type="button" class="navitem nav__more" id="more-btn" aria-label="More — Serving and Settings" aria-haspopup="menu" aria-expanded="false">
+              <svg class="st-icon" aria-hidden="true" focusable="false"><use href="/icons/sprite.svg#i-ellipsis" /></svg>
+              <span class="navitem__text">More</span>
+            </button>
+            <button type="button" class="st-btn st-btn--icon theme-switch" id="theme-btn" aria-label="Switch to dark mode" title="Switch to dark mode">
+              <span class="theme-switch__icon">
+                <svg class="st-icon" aria-hidden="true" focusable="false"><use href="/icons/sprite.svg#i-moon" /></svg>
+              </span>
+            </button>
+          </div>
+        </div>
+      </aside>
+
+      <main class="main">
+        <div class="mobile-bar" data-snapshot-skip>
+          <button type="button" class="st-btn st-btn--icon" id="open-nav-btn" aria-label="Open navigation" title="Open navigation">
+            <svg class="st-icon" aria-hidden="true" focusable="false"><use href="/icons/sprite.svg#i-panel" /></svg>
+          </button>
+          <span class="brand brand--lockup" style="width:91px;height:24px" aria-hidden="true">
+            <img class="brand__img" data-variant="lockup" width="91" height="24" alt="" src="/brand/strata-lockup-light.svg" />
+            <span class="brand__fallback">Strata</span>
+          </span>
+          <span class="spacer"></span>
+          <button type="button" class="st-btn st-btn--icon" id="snapshot-btn-mobile" aria-label="Save Monitor screenshot" title="Save Monitor screenshot">
+            <svg class="st-icon" aria-hidden="true" focusable="false"><use href="/icons/sprite.svg#i-image" /></svg>
+          </button>
+        </div>
+
+        <header class="st-header main__head main__head--plain" data-snapshot-skip>
+          <div class="main__titles">
+            <div class="main__title-line">
+              <h1 class="main__title">Monitor</h1>
+              <span class="main__title-detail" id="title-detail">No model loaded</span>
+            </div>
+          </div>
+          <div class="main__actions">
+            <button type="button" class="st-btn st-btn--icon" id="snapshot-btn" aria-label="Save Monitor screenshot" title="Save Monitor screenshot">
+              <svg class="st-icon" aria-hidden="true" focusable="false"><use href="/icons/sprite.svg#i-image" /></svg>
+            </button>
+          </div>
+        </header>
+
+        <div class="main__body">
+          <div class="wrap wrap--wide">
+            <div id="screen-error"></div>
+            <div id="screen-body"></div>
+          </div>
+        </div>
+      </main>
+    </div>
+
+    <div class="st-toasts" id="toasts" aria-live="polite" aria-atomic="false"></div>
+    <script src="/monitor.js"></script>
+  </body>
+</html>

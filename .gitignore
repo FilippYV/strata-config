@@ -1,0 +1,38 @@
+# secrets and machine-specific files
+api-key.txt
+config/env.local.bat
+*.key
+.env
+
+# models and packs are huge; never commit them
+models/
+packs/
+mtp/
+*.gguf
+*.strata
+
+# logs and caches
+*.log
+*.log.*
+conversation-spill/
+cache/
+dashboard/__pycache__/
+*.pyc
+
+# manager: local config and build output
+manager/router.json
+manager/groups.json
+manager/swaps.log
+manager/*.exe
+manager/*.exe.*
+manager/*.bak
+manager/*.bak-*
+manager/profiles/
+manager/bind.log
+
+# editor / OS
+.vs/
+.vscode/
+.idea/
+Thumbs.db
+desktop.ini

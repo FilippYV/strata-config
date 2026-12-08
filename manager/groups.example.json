@@ -1,0 +1,19 @@
+{
+  "groups": [
+    {
+      "name": "Daily",
+      "default": "gyro-s-256k",
+      "items": ["gyro-s-256k", "gyro-m-256k"]
+    },
+    {
+      "name": "Fast start",
+      "default": "gyro-s-128k",
+      "items": ["gyro-s-128k", "gyro-s-256k"]
+    },
+    {
+      "name": "Vision",
+      "default": "gyro-s-256k",
+      "items": ["gyro-s-256k", "gyro-m-256k"]
+    }
+  ]
+}

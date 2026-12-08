@@ -1,0 +1,63 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+
+  // Strata engine without the manager: opencode talks straight to :8080.
+  // Start the engine first (launch\launch-single-gyro-s-256k.bat).
+  //
+  // Copy this file to %USERPROFILE%\.config\opencode\opencode.json,
+  // keep the old file as a backup. Set STRATA_API_KEY in the environment
+  // to the contents of api-key.txt (or replace {env:STRATA_API_KEY}).
+  "model": "strata_local/qwen3.8-flash-next-gyro-gyro-s#high",
+  "small_model": "strata_local/qwen3.8-flash-next-gyro-gyro-s#low",
+
+  "providers": {
+    "strata_local": {
+      "name": "Strata engine (direct, 8080)",
+      "package": "aisdk:@ai-sdk/openai-compatible",
+      "settings": {
+        "baseURL": "http://127.0.0.1:8080/v1",
+        "apiKey": "{env:STRATA_API_KEY}"
+      },
+      "compatibility": {
+        "reasoningField": "reasoning_content",
+        "maxTokensField": "max_tokens"
+      },
+      "models": {
+        "qwen3.8-flash-next-gyro-gyro-s": {
+          "name": "Gyro-S (128k–256k, vision)",
+          "capabilities": {
+            "tools": true,
+            "input": ["text", "image"],
+            "output": ["text"],
+            "reasoning": { "supported": true }
+          },
+          "limit": { "context": 262144, "output": 8192 },
+          "variants": [
+            { "id": "none", "body": { "reasoning_effort": "none" } },
+            { "id": "low", "body": { "reasoning_effort": "low" } },
+            { "id": "medium", "body": { "reasoning_effort": "medium" } },
+            { "id": "high", "body": { "reasoning_effort": "high" } },
+            { "id": "xhigh", "body": { "reasoning_effort": "xhigh" } }
+          ]
+        },
+        "qwen3.8-flash-next-gyro-gyro-m": {
+          "name": "Gyro-M (128k–256k, vision)",
+          "capabilities": {
+            "tools": true,
+            "input": ["text", "image"],
+            "output": ["text"],
+            "reasoning": { "supported": true }
+          },
+          "limit": { "context": 262144, "output": 8192 },
+          "variants": [
+            { "id": "none", "body": { "reasoning_effort": "none" } },
+            { "id": "low", "body": { "reasoning_effort": "low" } },
+            { "id": "medium", "body": { "reasoning_effort": "medium" } },
+            { "id": "high", "body": { "reasoning_effort": "high" } },
+            { "id": "xhigh", "body": { "reasoning_effort": "xhigh" } }
+          ]
+        }
+      }
+    }
+  }
+}

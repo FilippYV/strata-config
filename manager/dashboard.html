@@ -1,0 +1,811 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Strata Manager</title>
+<style>
+  :root{
+    --bg:#12121a; --card:#1b1b24; --card2:#222230; --border:#2a2a36;
+    --fg:#e8eaf2; --muted:#8a8fa3; --accent:#2ecc71; --warn:#e2a645; --err:#e4655a;
+    --blue:#4aa3ff; --chip:#2c2c3c;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.4 "Segoe UI",system-ui,sans-serif}
+  .wrap{max-width:1320px;margin:0 auto;padding:16px}
+  .top{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:14px}
+  .logo{font-size:20px;font-weight:700;letter-spacing:.3px}
+  .pill{display:inline-flex;align-items:center;gap:7px;padding:5px 11px;border-radius:999px;
+        font-size:12px;font-weight:600;border:1px solid var(--border);background:var(--card)}
+  .dot{width:9px;height:9px;border-radius:50%;background:var(--muted)}
+  .dot.ok{background:var(--accent);box-shadow:0 0 8px var(--accent)}
+  .dot.warn{background:var(--warn);box-shadow:0 0 8px var(--warn)}
+  .dot.err{background:var(--err)}
+  .spacer{flex:1}
+  .keybar{display:none;gap:8px;align-items:center;background:#2a2320;border:1px solid var(--warn);
+          border-radius:9px;padding:7px 10px;font-size:12px}
+  .keybar input{background:#1b1b24;border:1px solid var(--border);color:var(--fg);
+                border-radius:7px;padding:6px 9px;font-size:12px;width:300px}
+  .grid{display:grid;gap:12px}
+  .card{background:var(--card);border:1px solid var(--border);border-radius:12px;padding:14px}
+  .hero{display:grid;grid-template-columns:1fr auto;gap:16px;align-items:center;
+        background:linear-gradient(180deg,#1d2a22,#1b1b24 70%);border-color:#2e5b40}
+  .hero.stopped{background:linear-gradient(180deg,#241d1d,#1b1b24 70%);border-color:#5b2e2e}
+  .hero.loading{background:linear-gradient(180deg,#2a2720,#1b1b24 70%);border-color:#5b4a2e}
+  .hero .label{font-size:11px;letter-spacing:.12em;text-transform:uppercase;color:var(--muted)}
+  .hero .model{font-size:24px;font-weight:700;margin:3px 0 6px;overflow-wrap:anywhere;word-break:normal}
+  @media(max-width:860px){.hero{grid-template-columns:1fr}.actions{justify-content:flex-start}.hero .model{font-size:21px}}
+  .meta{display:flex;gap:14px;flex-wrap:wrap;color:var(--muted);font-size:12.5px}
+  .meta b{color:var(--fg);font-weight:600}
+  .chip{background:var(--chip);border:1px solid var(--border);border-radius:7px;padding:2px 7px;font-size:11.5px;color:var(--fg)}
+  .actions{display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end}
+  .btn{border:1px solid var(--border);background:var(--card2);color:var(--fg);border-radius:9px;
+       padding:9px 15px;font-size:13px;font-weight:600;cursor:pointer;transition:.12s}
+  .btn:hover{background:#2e2e40}
+  .btn.primary{background:#235c3a;border-color:#2e7a4d;color:#d8ffe8}
+  .btn.primary:hover{background:#2a6f46}
+  .btn.danger{background:#5a2a28;border-color:#7a3a37;color:#ffd9d6}
+  .btn.danger:hover{background:#6b3330}
+  .btn.ghost{background:transparent}
+  .btn.small{padding:6px 11px;font-size:12px}
+  .btn:disabled{opacity:.45;cursor:not-allowed}
+  .metrics{grid-template-columns:repeat(6,1fr)}
+  .mon-hw{grid-template-columns:repeat(5,1fr)}
+  @media(max-width:1100px){.metrics{grid-template-columns:repeat(3,1fr)}.mon-hw{grid-template-columns:repeat(3,1fr)}}
+  @media(max-width:680px){.metrics{grid-template-columns:repeat(2,1fr)}.mon-hw{grid-template-columns:repeat(2,1fr)}}
+  .metric{background:var(--card);border:1px solid var(--border);border-radius:12px;padding:12px}
+  .metric .k{font-size:11px;letter-spacing:.09em;text-transform:uppercase;color:var(--muted)}
+  .metric .v{font-size:22px;font-weight:700;margin-top:4px}
+  .metric .v small{font-size:12px;color:var(--muted);font-weight:400}
+  .metric .s{font-size:11px;color:var(--muted);margin-top:2px}
+  .bar{height:6px;border-radius:4px;background:#2c2c3c;margin-top:8px;overflow:hidden}
+  .bar>i{display:block;height:100%;background:var(--accent);border-radius:4px;transition:width .4s}
+  .bar.warn>i{background:var(--warn)}
+  .bar.err>i{background:var(--err)}
+  .bar.anim>i{background:linear-gradient(90deg,#2ecc71,#4aa3ff,#2ecc71);width:35%;animation:run 1.2s linear infinite}
+  .bar.blue>i{background:var(--blue)}
+  .bar.green>i{background:var(--accent)}
+  @keyframes run{from{transform:translateX(-100%)}to{transform:translateX(300%)}}
+  .swap{display:flex;align-items:center;gap:10px;background:var(--card);border:1px solid var(--border);
+        border-radius:12px;padding:10px 14px;font-size:12.5px;color:var(--muted);margin-top:12px}
+  .swap .bar{flex:1;margin:0}
+  .sec{display:flex;align-items:center;gap:10px;margin:18px 4px 8px}
+  .sec h2{font-size:14px;margin:0;letter-spacing:.02em}
+  .sec .count{font-size:12px;color:var(--muted)}
+  .models{grid-template-columns:repeat(auto-fill,minmax(300px,1fr))}
+  .model{position:relative;background:var(--card);border:1px solid var(--border);border-radius:12px;padding:13px;
+         display:flex;flex-direction:column;gap:9px;transition:.15s;cursor:pointer}
+  .model:hover{border-color:#3a3a4c}
+  .model.sel{border-color:var(--blue);box-shadow:0 0 0 1px var(--blue) inset}
+  .model.loaded{border-color:#2e7a4d;background:linear-gradient(180deg,#1e3327,#1b1b24);box-shadow:0 0 0 1px #2e7a4d inset}
+  .model .row{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+  .model .name{font-weight:700;font-size:14px}
+  .model .canon{font-size:11.5px;color:var(--muted);font-family:Consolas,monospace;word-break:break-all}
+  .model .foot{display:flex;align-items:center;gap:8px;margin-top:auto;flex-wrap:wrap}
+  .badge{font-size:10.5px;font-weight:700;letter-spacing:.06em;border-radius:999px;padding:3px 8px;text-transform:uppercase}
+  .badge.run{background:#1f4d32;color:#7dffb0;border:1px solid #2e7a4d}
+  .badge.idle{background:#2a2a38;color:var(--muted);border:1px solid var(--border)}
+  .badge.load{background:#4d3f1f;color:#ffd98a;border:1px solid #7a652e}
+  .log{background:#0e0e14;border:1px solid var(--border);border-radius:12px;padding:12px;
+       font:12px/1.55 Consolas,monospace;color:#aab0c2;max-height:200px;overflow:auto;white-space:pre-wrap}
+  .foot{color:var(--muted);font-size:11.5px;margin-top:16px;display:flex;gap:14px;flex-wrap:wrap}
+  .errline{display:none;background:#3a1f1e;border:1px solid var(--err);color:#ffd9d6;border-radius:9px;
+           padding:8px 12px;font-size:12.5px;margin-bottom:12px}
+  .toast{position:fixed;right:18px;bottom:18px;background:#1f4d32;border:1px solid #2e7a4d;color:#d8ffe8;
+         border-radius:9px;padding:9px 14px;font-size:12.5px;opacity:0;transition:.2s;pointer-events:none}
+  .toast.show{opacity:1}
+  /* monitor */
+  .mon2{grid-template-columns:1.15fr 1fr}
+  @media(max-width:900px){.mon2{grid-template-columns:1fr}}
+  .states{display:flex;gap:6px;flex-wrap:wrap;margin:6px 0 10px}
+  .st{font-size:11px;padding:3px 9px;border-radius:999px;border:1px solid var(--border);color:var(--muted);background:#20202c}
+  .st.on{color:#0d1a12;background:var(--accent);border-color:var(--accent);font-weight:700}
+  .st.on.read{background:var(--blue);border-color:var(--blue);color:#07131f}
+  .st.on.gen{background:var(--accent);border-color:var(--accent)}
+  .st.on.q{background:var(--warn);border-color:var(--warn);color:#211a08}
+  .st.on.err{background:var(--err);border-color:var(--err);color:#2a0c0a}
+  .kv{display:flex;justify-content:space-between;gap:8px;font-size:12.5px;padding:3px 0;color:var(--muted)}
+  .kv b{color:var(--fg);font-weight:600}
+  .chart{width:100%;height:70px;display:block;margin-top:8px}
+  .mon-hw .metric .v{font-size:19px}
+  table{width:100%;border-collapse:collapse;font-size:12px}
+  th{color:var(--muted);font-weight:600;text-align:left;padding:6px 8px;border-bottom:1px solid var(--border);white-space:nowrap}
+  td{padding:5px 8px;border-bottom:1px solid #232330;white-space:nowrap}
+  tr:last-child td{border-bottom:0}
+  td.num{text-align:right;font-variant-numeric:tabular-nums}
+  .scroll{overflow:auto}
+  /* settings */
+  .setgrid{display:grid;grid-template-columns:repeat(3,1fr);gap:12px}
+  @media(max-width:800px){.setgrid{grid-template-columns:1fr 1fr}}
+  .field label{display:block;font-size:11px;letter-spacing:.08em;text-transform:uppercase;color:var(--muted);margin-bottom:5px}
+  .field input,.field select{width:100%;background:#14141d;border:1px solid var(--border);color:var(--fg);
+        border-radius:8px;padding:8px 10px;font-size:13px}
+  .field .hint{font-size:10.5px;color:var(--muted);margin-top:4px}
+  .setfoot{display:flex;align-items:center;gap:12px;margin-top:14px;flex-wrap:wrap}
+  .setfoot label{font-size:12.5px;color:var(--muted);display:flex;align-items:center;gap:7px}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <div class="top">
+    <div class="logo">Strata Manager</div>
+    <span class="pill"><span class="dot" id="topDot"></span><span id="topState">…</span></span>
+    <span class="pill" id="portPill">:8080 → :8081</span>
+    <span class="pill" id="idlePill">idle —</span>
+    <span class="spacer"></span>
+    <div class="keybar" id="keybar">
+      <span>Нужен ключ для удалённого доступа:</span>
+      <input id="keyInput" type="password" placeholder="sk-strata-…" autocomplete="off">
+      <button class="btn small primary" onclick="saveKey()">Сохранить</button>
+    </div>
+    <span class="pill" id="updated">—</span>
+  </div>
+
+  <div class="errline" id="errline"></div>
+
+  <div class="card hero" id="hero">
+    <div>
+      <div class="label">Сейчас запущено</div>
+      <div class="model" id="heroModel">—</div>
+      <div class="meta">
+        <span>canonical <b id="heroCanon">—</b></span>
+        <span>контекст <span class="chip" id="heroCtx">—</span></span>
+        <span class="chip" id="heroImg">vision</span>
+        <span>engine <b id="heroEngine">—</b></span>
+        <span>pid <b id="heroPid">—</b></span>
+      </div>
+    </div>
+    <div class="actions">
+      <button class="btn primary" id="btnStart" onclick="startSelected()">▶ Start</button>
+      <button class="btn danger" onclick="act('/manager/stop','остановлено')">■ Stop</button>
+      <button class="btn" onclick="act('/manager/restart','перезапуск запрошен')">⟳ Restart</button>
+      <button class="btn ghost" onclick="act('/manager/cancel','отмена запрошена')">Cancel swap</button>
+      <button class="btn ghost" onclick="act('/manager/reload-config','конфиг перечитан')">Reload config</button>
+    </div>
+  </div>
+
+  <div class="grid metrics" style="margin-top:12px">
+    <div class="metric"><div class="k">Decode</div><div class="v" style="color:var(--accent)" id="mDecode">—</div><div class="s">текущая генерация</div></div>
+    <div class="metric"><div class="k">Prefill</div><div class="v" style="color:var(--blue)" id="mPrefill">—</div><div class="s">чтение промпта</div></div>
+    <div class="metric"><div class="k">VRAM</div><div class="v" id="mVram">—</div><div class="bar"><i id="mVramBar" style="width:0%"></i></div><div class="s" id="mVramSub">—</div></div>
+    <div class="metric"><div class="k">RAM</div><div class="v" id="mRam">—</div><div class="bar warn"><i id="mRamBar" style="width:0%"></i></div><div class="s" id="mRamSub">—</div></div>
+    <div class="metric"><div class="k">GPU</div><div class="v" id="mGpu">—</div><div class="s" id="mGpuSub">—</div></div>
+    <div class="metric"><div class="k">Engine</div><div class="v" id="mEngine" style="font-size:18px">—</div><div class="s" id="mEngineSub">manager — MB</div></div>
+  </div>
+
+  <div class="swap">
+    <span class="dot" id="swapDot"></span>
+    <span id="swapText">Свап не идёт</span>
+    <span class="bar" id="swapBar"><i style="width:100%"></i></span>
+    <span id="swapQueue">queue 0</span>
+  </div>
+
+  <!-- ===== Monitor (copy of the #monitor tab) ===== -->
+  <div class="sec"><h2>Monitor</h2><span class="count">как вкладка #monitor движка</span></div>
+  <div class="grid mon2">
+    <div class="card">
+      <div class="k" style="font-size:11px;letter-spacing:.09em;text-transform:uppercase;color:var(--muted)">Model state</div>
+      <div class="states" id="states">
+        <span class="st" data-s="idle">Idle</span>
+        <span class="st" data-s="unloaded">Unloaded</span>
+        <span class="st" data-s="reading">Reading</span>
+        <span class="st" data-s="generating">Generating</span>
+        <span class="st" data-s="queued">Queued</span>
+        <span class="st" data-s="error">Error</span>
+      </div>
+      <div id="stateText" style="font-weight:600">—</div>
+      <div style="color:var(--muted);font-size:12px;margin-top:3px" id="stateSub">—</div>
+      <svg class="chart" id="speedChart" viewBox="0 0 300 70" preserveAspectRatio="none">
+        <polyline id="decodeLine" fill="none" stroke="#2ecc71" stroke-width="1.6" points=""></polyline>
+        <polyline id="prefillLine" fill="none" stroke="#4aa3ff" stroke-width="1.6" points=""></polyline>
+      </svg>
+      <div style="display:flex;justify-content:space-between;font-size:11px;color:var(--muted)">
+        <span>Speed, последние 60 сэмплов</span><span id="chartMax">—</span>
+      </div>
+      <div style="display:flex;gap:12px;font-size:11px;color:var(--muted);margin-top:2px">
+        <span><i style="display:inline-block;width:8px;height:8px;border-radius:2px;background:#2ecc71;margin-right:4px"></i>decode</span>
+        <span><i style="display:inline-block;width:8px;height:8px;border-radius:2px;background:var(--blue);margin-right:4px"></i>prefill</span>
+      </div>
+      <div class="bar" id="progressBarBox" style="margin-top:7px" title="Prefill / decode"><i id="progressBar" style="width:0%"></i></div>
+      <div style="display:flex;justify-content:space-between;font-size:11px;color:var(--muted);margin-top:2px">
+        <span id="progressText">prefill / decode —</span><span id="progressPct"></span>
+      </div>
+    </div>
+    <div class="card">
+      <div class="k" style="font-size:11px;letter-spacing:.09em;text-transform:uppercase;color:var(--muted)">Model</div>
+      <div style="font-weight:700;font-size:16px;margin:4px 0 2px" id="monModel">—</div>
+      <div style="color:var(--muted);font-size:12px" id="monModelSub">—</div>
+      <div style="margin-top:10px">
+        <div class="kv"><span>Decode avg</span><b id="monDecode">—</b></div>
+        <div class="kv"><span>Prefill avg</span><b id="monPrefill">—</b></div>
+        <div class="kv"><span>Per request</span><b id="monPerReq">—</b></div>
+        <div class="kv"><span>Prompt reused</span><b id="monReused">—</b></div>
+        <div class="kv"><span>Since</span><b id="monSince">—</b></div>
+      </div>
+    </div>
+  </div>
+
+  <div class="grid mon-hw" style="margin-top:12px">
+    <div class="metric"><div class="k">GPU load</div><div class="v" id="hGpu">—</div><div class="s" id="hGpuName">—</div></div>
+    <div class="metric"><div class="k">VRAM</div><div class="v" id="hVram">—</div><div class="s" id="hVramSub">—</div></div>
+    <div class="metric"><div class="k">GPU temp</div><div class="v" id="hTemp">—</div><div class="s">температура карты</div></div>
+    <div class="metric"><div class="k">Power</div><div class="v" id="hPower">—</div><div class="s" id="hPowerSub">—</div></div>
+    <div class="metric"><div class="k">PCIe</div><div class="v" id="hPcie" style="font-size:17px">—</div><div class="s" id="hPcieSub">—</div></div>
+    <div class="metric"><div class="k">CPU</div><div class="v" id="hCpu">—</div><div class="s" id="hCpuSub">—</div></div>
+    <div class="metric"><div class="k">Disk</div><div class="v" id="hDisk" style="font-size:17px">—</div><div class="s">read / write</div></div>
+    <div class="metric"><div class="k">Context fill</div><div class="v" id="hCtx">—</div><div class="bar"><i id="hCtxBar" style="width:0%"></i></div><div class="s" id="hCtxSub">—</div></div>
+    <div class="metric"><div class="k">Experts in VRAM</div><div class="v" id="hExperts">—</div><div class="s" id="hExpertsSub">—</div></div>
+    <div class="metric"><div class="k">System RAM</div><div class="v" id="hRam">—</div><div class="s" id="hRamSub">—</div></div>
+  </div>
+
+  <div class="sec"><h2>Recent requests</h2><span class="count" id="reqCount">—</span></div>
+  <div class="card scroll">
+    <table>
+      <thead><tr><th>TIME</th><th>STATUS</th><th>PROMPT</th><th>REUSED</th><th>OUTPUT</th><th>PREFILL T/S</th><th>DECODE T/S</th><th>VRAM HIT</th><th>DURATION</th></tr></thead>
+      <tbody id="reqBody"><tr><td colspan="9" style="color:var(--muted)">нет данных</td></tr></tbody>
+    </table>
+  </div>
+
+  <div class="sec"><h2>Conversation cache</h2><span class="count">parked conversations</span></div>
+  <div class="card">
+    <div class="kv"><span>Reused part of the prompt</span><b id="ccReused">—</b></div>
+    <div class="kv"><span>Parked conversations</span><b id="ccParked">—</b></div>
+    <div class="kv"><span>Their memory (RAM)</span><b id="ccMem">—</b></div>
+    <div class="kv"><span>Last request</span><b id="ccLast">—</b></div>
+    <div class="kv"><span>Reused since start</span><b id="ccSince">—</b></div>
+    <div class="kv"><span>Parked / restored</span><b id="ccPR">—</b></div>
+  </div>
+
+  <!-- ===== Chat settings: temperature right here ===== -->
+  <div class="sec"><h2>Chat settings · temperature</h2><span class="count">применяется как defaults для API-клиентов</span></div>
+  <div class="card">
+    <div class="setgrid">
+      <div class="field"><label>Thinking</label>
+        <select id="sThink">
+          <option value="off">Off</option>
+          <option value="low">Low</option>
+          <option value="medium">Medium</option>
+          <option value="high" selected>High</option>
+          <option value="xhigh">Xhigh</option>
+        </select>
+        <div class="hint">reasoning_effort для запросов без своего значения</div>
+      </div>
+      <div class="field"><label>Temperature</label>
+        <input id="sTemp" type="number" min="0" max="2" step="0.05" value="1.0">
+        <div class="hint">0 = всегда самое вероятное слово (точно и повторяемо)</div>
+      </div>
+      <div class="field"><label>Top-p</label>
+        <input id="sTopp" type="number" min="0" max="1" step="0.01" value="0.95">
+      </div>
+      <div class="field"><label>Top-k</label>
+        <input id="sTopk" type="number" min="0" max="200" step="1" value="20">
+      </div>
+      <div class="field"><label>Max tokens</label>
+        <input id="sMax" type="number" min="0" step="1" placeholder="пусто = до конца">
+      </div>
+      <div class="field"><label>Seed</label>
+        <input id="sSeed" type="number" min="0" step="1" placeholder="пусто = случайно">
+      </div>
+    </div>
+    <div class="setfoot">
+      <label><input type="checkbox" id="sShare" checked> Use for other apps too</label>
+      <button class="btn primary small" onclick="applySettings()">Apply</button>
+      <button class="btn ghost small" onclick="resetSettings()">Reset</button>
+      <span id="sStatus" style="font-size:12px;color:var(--muted)"></span>
+    </div>
+  </div>
+
+  <div class="sec"><h2>Выгрузка по времени</h2><span class="count">idle eviction</span></div>
+  <div class="card">
+    <div class="setgrid">
+      <div class="field"><label>Выгружать модель</label>
+        <select id="idleOn">
+          <option value="1">после простоя</option>
+          <option value="0">никогда</option>
+        </select>
+      </div>
+      <div class="field"><label>Минут простоя</label>
+        <input id="idleMin" type="number" min="1" max="180" value="15">
+        <div class="hint">модель выгружается, если столько минут не было запросов</div>
+      </div>
+      <div class="field"><label>&nbsp;</label>
+        <button class="btn primary" onclick="applyIdle()">Применить</button>
+      </div>
+    </div>
+    <div class="setfoot"><span id="idleStatus" style="font-size:12px;color:var(--muted)"></span></div>
+  </div>
+
+  <div class="sec"><h2>Модели</h2><span class="count" id="modelCount">—</span></div>
+  <div id="modelGroups"></div>
+
+  <div class="sec"><h2>Журнал</h2><span class="count">swaps.log</span></div>
+  <div class="log" id="log">—</div>
+
+  <div class="foot">
+    <span>API: <code>/manager/state</code> <code>/metrics</code> <code>/settings</code> <code>/manager/start?model=…</code></span>
+    <span>обновление 1 c</span>
+    <span id="selPill">selected: —</span>
+  </div>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script>
+let KEY = localStorage.getItem("strata_key") || "";
+let selected = "", models = [], state = null, mon = null, sharedOn = false, idleLoaded = false;
+
+function authHeaders(){
+  const h = { "Accept": "application/json" };
+  if (KEY) h["Authorization"] = "Bearer " + KEY;
+  return h;
+}
+function api(path, opts){
+  opts = opts || {};
+  opts.headers = Object.assign(authHeaders(), opts.headers || {});
+  return fetch(path, opts);
+}
+function showKey(show){ document.getElementById("keybar").style.display = show ? "flex" : "none"; }
+function saveKey(){
+  KEY = document.getElementById("keyInput").value.trim();
+  localStorage.setItem("strata_key", KEY);
+  showKey(false); refresh(); loadSettings();
+}
+function toast(t){
+  const el = document.getElementById("toast");
+  el.textContent = t; el.classList.add("show");
+  setTimeout(()=>el.classList.remove("show"), 1400);
+}
+function gi(v){ return (Number(v)/1073741824).toFixed(1); }
+function n1(v){ return (Number(v)||0).toFixed(1); }
+function pct(v){ return (Number(v)||0).toFixed(0) + "%"; }
+function esc(s){ return String(s==null?"":s).replace(/[&<>"']/g, c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c])); }
+
+async function act(path, msg){
+  try {
+    const r = await api(path, { method: "GET" });
+    if (r.status === 401) { showKey(true); return; }
+    if (!r.ok) { toast("ошибка " + r.status); return; }
+    toast(msg || "ok"); setTimeout(refresh, 400);
+  } catch(e){ toast("нет связи с менеджером"); }
+}
+function startSelected(){ if (selected) act("/manager/start?model=" + encodeURIComponent(selected), "запуск: " + selected); }
+function startModel(id, ev){
+  if (ev) ev.stopPropagation();
+  selected = id;
+  act("/manager/start?model=" + encodeURIComponent(id), "запуск: " + id);
+}
+function pick(id){ selected = id; renderModels(); document.getElementById("selPill").textContent = "selected: " + id; }
+
+async function refresh(){
+  try {
+    const [rs, rm] = await Promise.all([api("/manager/state"), api("/v1/models")]);
+    if (rs.status === 401 || rm.status === 401) { showKey(true); return; }
+    showKey(false);
+    state = await rs.json();
+    models = (await rm.json()).data || [];
+    if (!selected) selected = state.selected || state.loaded_preset || "";
+    // engine monitor metrics (through the router's /metrics proxy)
+    try {
+      const rmon = await api("/metrics?requests=all");
+      mon = rmon.ok ? await rmon.json() : null;
+    } catch(e){ mon = null; }
+    if (pendingShared && mon && mon.engine) tryApplyPending();
+    renderAll();
+    document.getElementById("updated").textContent = new Date().toLocaleTimeString();
+  } catch(e) {
+    const el = document.getElementById("errline");
+    el.style.display = "block"; el.textContent = "Нет связи с менеджером: " + e.message;
+  }
+}
+
+function renderAll(){
+  const s = state || {}, m = mon || {};
+  const eng = m.engine || {}, live = m.live || {}, hw = m.hardware || {}, hs = m.hardware_static || {}, tot = m.totals || {};
+  const g = (s.gpus && s.gpus[0]) || null;
+  const running = !!s.loaded_preset;
+  const loading = !running && (s.swap_running || !!s.active);
+  const mode = running ? "RUNNING" : loading ? "LOADING" : "STOPPED";
+
+  document.getElementById("topState").textContent = mode;
+  document.getElementById("topDot").className = "dot " + (running ? "ok" : loading ? "warn" : "err");
+  document.getElementById("portPill").textContent = ":" + s.public_port + " → :" + s.engine_port;
+  document.getElementById("idlePill").textContent = "idle " + (s.idle_enabled ? s.idle_minutes + " min" : "off");
+  if (!idleLoaded && s.idle_minutes != null) {
+    document.getElementById("idleOn").value = s.idle_enabled ? "1" : "0";
+    document.getElementById("idleMin").value = s.idle_minutes;
+    idleLoaded = true;
+  }
+  document.getElementById("idleStatus").textContent = s.idle_enabled
+    ? ("выгрузка через " + s.idle_minutes + " мин простоя")
+    : "выгрузка выключена";
+
+  const hero = document.getElementById("hero");
+  hero.className = "card hero " + (running ? "" : loading ? "loading" : "stopped");
+  document.getElementById("heroModel").textContent = running ? s.loaded_preset : loading ? ("loading " + (s.active || "…")) : "engine stopped";
+  document.getElementById("heroCanon").textContent = running ? (s.loaded_model || "—") : "—";
+  document.getElementById("heroCtx").textContent = running ? Math.round((s.context||0)/1024) + "K" : "—";
+  document.getElementById("heroImg").style.display = running && s.image ? "" : "none";
+  document.getElementById("heroEngine").textContent = s.engine_state || "—";
+  document.getElementById("heroPid").textContent = (s.host_pid||0) + " / " + (s.server_pid||0);
+  document.getElementById("btnStart").disabled = !selected || (running && selected === s.loaded_preset);
+  const el = document.getElementById("errline");
+  el.style.display = s.error ? "block" : "none"; el.textContent = s.error || "";
+
+  // manager metrics
+  document.getElementById("mDecode").innerHTML = n1(s.decode_now) + ' <small>t/s</small>';
+  document.getElementById("mPrefill").innerHTML = n1(s.prefill_last) + ' <small>t/s</small>';
+  if (g && g.mem_total) {
+    document.getElementById("mVram").innerHTML = gi(g.mem_used) + ' <small>/ ' + gi(g.mem_total) + ' GiB</small>';
+    document.getElementById("mVramBar").style.width = Math.min(100, g.mem_used/g.mem_total*100).toFixed(0) + "%";
+    document.getElementById("mVramSub").textContent = "свободно " + gi(g.mem_total-g.mem_used) + " GiB";
+  } else {
+    document.getElementById("mVram").innerHTML = "—"; document.getElementById("mVramBar").style.width = "0%";
+    document.getElementById("mVramSub").textContent = "нет данных";
+  }
+  if (s.ram_total) {
+    document.getElementById("mRam").innerHTML = gi(s.ram_used) + ' <small>/ ' + gi(s.ram_total) + ' GiB</small>';
+    document.getElementById("mRamBar").style.width = Math.min(100, s.ram_used/s.ram_total*100).toFixed(0) + "%";
+    document.getElementById("mRamSub").textContent = "cpu " + n1(s.cpu) + "%";
+  } else { document.getElementById("mRam").innerHTML = "—"; }
+  if (g) {
+    document.getElementById("mGpu").innerHTML = n1(g.util) + ' <small>%</small>';
+    document.getElementById("mGpuSub").textContent = n1(g.temp) + " °C · " + (g.name || "GPU");
+  } else {
+    document.getElementById("mGpu").innerHTML = "—"; document.getElementById("mGpuSub").textContent = "—";
+  }
+  document.getElementById("mEngine").textContent = s.engine_state || "—";
+  document.getElementById("mEngineSub").textContent = "manager " + n1(s.manager_mib) + " MB";
+
+  const swap = document.getElementById("swapText");
+  const bar = document.getElementById("swapBar");
+  if (s.swap_running) {
+    swap.textContent = "Загрузка " + (s.active || s.wanted || "…");
+    bar.className = "bar anim"; bar.innerHTML = "<i></i>";
+    document.getElementById("swapDot").className = "dot warn";
+  } else {
+    const last = (s.log && s.log.length) ? s.log[s.log.length-1] : "—";
+    swap.textContent = "Свап не идёт · " + last;
+    bar.className = "bar"; bar.innerHTML = '<i style="width:100%"></i>';
+    document.getElementById("swapDot").className = "dot " + (running ? "ok" : "err");
+  }
+  document.getElementById("swapQueue").textContent = s.swap_running ? "queue 1" : "queue 0";
+
+  renderMonitor(m, eng, live, hw, hs, tot);
+  renderModels();
+
+  const log = (s.log || []).slice().reverse();
+  document.getElementById("log").textContent = log.length ? log.join("\n") : "—";
+  document.getElementById("selPill").textContent = "selected: " + (selected || "—");
+}
+
+function renderMonitor(m, eng, live, hw, hs, tot){
+  const st = (live.state || (m.engine ? "idle" : "unloaded") || "idle").toLowerCase();
+  for (const el of document.querySelectorAll("#states .st")) {
+    const on = el.dataset.s === st;
+    el.className = "st" + (on ? " on " + (st==="reading"?"read":st==="generating"?"gen":st==="queued"?"q":st==="error"?"err":"") : "");
+  }
+  const names = {idle:"Ждёт запроса", unloaded:"Не загружена", reading:"Читает промпт",
+                 generating:"Генерирует", queued:"В очереди", error:"Ошибка"};
+  document.getElementById("stateText").textContent = names[st] || st;
+  const gen = live.generated != null ? live.generated : (m.requests && m.requests[0] ? m.requests[0].output_tokens : null);
+  document.getElementById("stateSub").textContent = gen != null ? ("last: " + gen + " tokens") : "—";
+
+  // speed chart: decode in green, prefill in blue; each line is scaled to its own
+  // maximum, so a 200 t/s prefill does not flatten a 20 t/s decode into the floor
+  const histDecode = (m.history && m.history.tok_s) || [];
+  const histPrefill = (m.history && m.history.prefill_tok_s_mean) || [];
+  const vals = histDecode.slice(-60);
+  const pre = histPrefill.slice(-60);
+  const max = Math.max(1, ...vals.map(v => Number(v) || 0));
+  const maxPrefill = Math.max(0, ...pre.map(v => Number(v) || 0));
+  const chartLine = (series, top) => series.map((v,i) =>
+    ((i/(Math.max(1,series.length-1)))*300).toFixed(1) + "," +
+    (68 - (Math.max(0, Number(v) || 0)/top)*64).toFixed(1)).join(" ");
+  document.getElementById("decodeLine").setAttribute("points", chartLine(vals, max));
+  document.getElementById("prefillLine").setAttribute("points", maxPrefill > 0 ? chartLine(pre, maxPrefill) : "");
+  const limits = [];
+  if (max > 1) limits.push("decode " + max.toFixed(1));
+  if (maxPrefill > 0) limits.push("prefill " + maxPrefill.toFixed(1));
+  document.getElementById("chartMax").textContent = limits.length ? (limits.join(" · ") + " t/s") : "—";
+
+  // one bar for the whole request: blue while the prompt is read, green while
+  // the answer is generated. prompt_read counts NEW tokens only, so the prefill
+  // denominator is the prompt minus the reused part (reuse can be 99% on a
+  // follow-up request); decode fills against the request's max_tokens.
+  const readKnown = live.prompt_read != null;
+  const readTok = readKnown ? Number(live.prompt_read) : 0;
+  const allTok = Number(live.prompt_total) || Number(live.prompt_tokens);
+  const reusedTok = Math.max(0, Number(live.reused) || 0);
+  const newTok = Math.max(0, allTok - reusedTok);
+  const reading = st === "reading" && allTok > 0;
+  const writing = st === "generating";
+  const genKnown = live.generated != null;
+  const genDone = genKnown ? Number(live.generated) : 0;
+  const genMax = live.max_tokens != null ? Number(live.max_tokens) : 0;
+  const prefillShare = reading ? (newTok > 0 && readKnown ? Math.max(0, Math.min(1, readTok / newTok)) : 0) : 0;
+  const decodeShare = writing ? (genKnown && genMax > 0 ? Math.max(0, Math.min(1, genDone / genMax)) : 0) : 0;
+  const share = reading ? prefillShare : decodeShare;
+  const barBox = document.getElementById("progressBarBox");
+  barBox.className = "bar" + (reading ? " blue" : writing ? " green" : "");
+  barBox.title = reading ? "Prefill — чтение промпта" : writing ? "Decode — текущая генерация" : "Prefill / decode";
+  document.getElementById("progressBar").style.width = (share*100).toFixed(1) + "%";
+  document.getElementById("progressText").textContent = reading
+    ? (readKnown ? ("prefill " + readTok + " / " + newTok + " новых tok") : ("prefill … / " + newTok + " новых tok"))
+    : writing ? ("decode " + (genKnown ? genDone : "…") + (genMax > 0 ? " / " + genMax : "") + " tok")
+    : "prefill / decode —";
+  document.getElementById("progressPct").textContent = reading && readKnown ? (Math.round(prefillShare*100) + "%")
+    : writing && genMax > 0 ? (Math.round(decodeShare*100) + "%") : "";
+
+  document.getElementById("monModel").textContent = eng.model || "—";
+  document.getElementById("monModelSub").textContent = eng.model ?
+    (Math.round((eng.max_context||0)/1024) + "K context · engine v" + (eng.version||"?")) : "нет данных";
+  const decodeAvg = (tot.decode_ms > 0 && tot.output_tokens > 0) ? (tot.output_tokens/(tot.decode_ms/1000)) : null;
+  const prefillAvg = (tot.prompt_ms > 0 && tot.prompt_tokens > 0) ? (tot.prompt_tokens/(tot.prompt_ms/1000)) : null;
+  document.getElementById("monDecode").textContent = decodeAvg ? decodeAvg.toFixed(1) + " t/s" : "—";
+  document.getElementById("monPrefill").textContent = prefillAvg ? prefillAvg.toFixed(0) + " t/s" : "—";
+  const last = (m.requests && m.requests[0]) || null;
+  document.getElementById("monPerReq").textContent = last ? (last.prompt_tokens + " in · " + last.output_tokens + " out") : "—";
+  document.getElementById("monReused").textContent = tot.prompt_tokens ? (Math.round(100*tot.reused/tot.prompt_tokens) + "%") : "—";
+  if (tot.since) {
+    const d = new Date(tot.since*1000);
+    document.getElementById("monSince").textContent = d.toLocaleTimeString([], {hour:"2-digit",minute:"2-digit"}) + " · " + (tot.requests||0) + " requests";
+  } else document.getElementById("monSince").textContent = "—";
+
+  // hardware
+  document.getElementById("hGpu").innerHTML = hw.gpu_util != null ? (n1(hw.gpu_util) + ' <small>%</small>') : "—";
+  document.getElementById("hGpuName").textContent = hs.gpu_name || "GPU";
+  if (hw.gpu_mem_total) {
+    document.getElementById("hVram").innerHTML = gi(hw.gpu_mem_used) + ' <small>/ ' + gi(hw.gpu_mem_total) + ' GB</small>';
+    document.getElementById("hVramSub").textContent = (eng.expert_slots||0) + " experts cached";
+  } else { document.getElementById("hVram").innerHTML = "—"; document.getElementById("hVramSub").textContent = "—"; }
+  document.getElementById("hTemp").innerHTML = hw.gpu_temp != null ? (n1(hw.gpu_temp) + ' <small>°C</small>') : "—";
+  document.getElementById("hPower").innerHTML = hw.gpu_power != null ? (n1(hw.gpu_power) + ' <small>W</small>') : "—";
+  document.getElementById("hPowerSub").textContent = hw.gpu_power_limit ? ("of " + Math.round(hw.gpu_power_limit) + " W limit") : "—";
+  document.getElementById("hPcie").textContent = hw.gpu_pcie_gen ? ("Gen" + hw.gpu_pcie_gen + "x" + hw.gpu_pcie_width) : "—";
+  document.getElementById("hPcieSub").textContent = (hw.gpu_pcie_rx_mb != null) ? ("to GPU " + n1(hw.gpu_pcie_rx_mb) + " MB/s") : "—";
+  document.getElementById("hCpu").innerHTML = hw.cpu != null ? (n1(hw.cpu) + ' <small>%</small>') : "—";
+  document.getElementById("hCpuSub").textContent = hs.cores ? (hs.cores + " cores · " + hs.threads + " threads") : "—";
+  document.getElementById("hDisk").textContent = (hw.disk_read_mb != null) ? (n1(hw.disk_read_mb) + " / " + n1(hw.disk_write_mb) + " MB/s") : "—";
+
+  const ctxMax = eng.max_context || 0;
+  const used = (live.prompt_total != null ? live.prompt_total : (last ? last.prompt_total : 0)) || 0;
+  const answer = (live.generated != null ? live.generated : (last ? last.output_tokens : 0)) || 0;
+  const usedPct = ctxMax ? Math.min(100, 100*(used+answer)/ctxMax) : 0;
+  document.getElementById("hCtx").textContent = ctxMax ? (Math.round(usedPct) + "%") : "—";
+  document.getElementById("hCtxBar").style.width = usedPct.toFixed(1) + "%";
+  document.getElementById("hCtxSub").textContent = ctxMax ? ((used+answer) + " / " + Math.round(ctxMax/1024) + "K") : "—";
+
+  document.getElementById("hExperts").textContent = eng.expert_slots != null ? String(eng.expert_slots) : "—";
+  document.getElementById("hExpertsSub").textContent = eng.expert_cache_mib ? ("· " + gi(eng.expert_cache_mib*1048576) + " GB") : "—";
+  document.getElementById("hRam").innerHTML = hw.ram_total ? (gi(hw.ram_used) + ' <small>/ ' + gi(hw.ram_total) + ' GB</small>') : "—";
+  document.getElementById("hRamSub").textContent = "system RAM";
+
+  // requests table
+  const reqs = (m.requests || []).slice(0, 10);
+  document.getElementById("reqCount").textContent = (m.requests ? m.requests.length : 0) + " shown · " + (tot.requests||0) + " since start";
+  const body = document.getElementById("reqBody");
+  if (!reqs.length) {
+    body.innerHTML = '<tr><td colspan="9" style="color:var(--muted)">нет данных</td></tr>';
+  } else {
+    body.innerHTML = reqs.map(r => {
+      const t = r.time ? new Date(r.time*1000).toLocaleTimeString() : "—";
+      const pre = (r.prompt_ms > 0) ? (r.prompt_tokens/(r.prompt_ms/1000)).toFixed(0) : "—";
+      const dec = (r.decode_ms > 0) ? (r.output_tokens/(r.decode_ms/1000)).toFixed(1) : "—";
+      return "<tr><td>"+t+"</td><td>"+esc(r.finish||"—")+"</td><td class='num'>"+r.prompt_tokens
+        +"</td><td class='num'>"+r.reused+"</td><td class='num'>"+r.output_tokens
+        +"</td><td class='num'>"+pre+"</td><td class='num'>"+dec
+        +"</td><td class='num'>"+(r.hit_rate!=null?(100*r.hit_rate).toFixed(1)+"%":"—")
+        +"</td><td class='num'>"+n1(r.duration_s)+" s</td></tr>";
+    }).join("");
+  }
+
+  // conversation cache
+  const cc = m.conversation_cache || {};
+  document.getElementById("ccReused").textContent = cc.requests ? (cc.requests_reused + " of " + cc.requests + " requests") : "—";
+  document.getElementById("ccParked").textContent = (cc.parked != null) ? (cc.parked + " / " + (cc.slots||0)) : "—";
+  document.getElementById("ccMem").textContent = cc.budget_mib ? (gi(cc.bytes) + " / " + gi(cc.budget_mib*1048576) + " GB") : "—";
+  document.getElementById("ccLast").textContent = (cc.last_prompt != null) ? (cc.last_reused + " of " + cc.last_prompt + " prompt tokens reused") : "—";
+  document.getElementById("ccSince").textContent = cc.prompt_tokens ? (cc.reused_tokens + " tokens (" + Math.round(100*cc.reused_tokens/cc.prompt_tokens) + "% of all prompt tokens)") : "—";
+  document.getElementById("ccPR").textContent = (cc.parks != null) ? (cc.parks + " / " + cc.restores) : "—";
+}
+
+function famOf(id){
+  if (id.indexOf("qwen4") >= 0) return "Qwen4";
+  if (id.indexOf("gyro-m") >= 0) return "Gyro-M";
+  if (id.indexOf("gyro-s") >= 0) return "Gyro-S";
+  return id;
+}
+function renderModels(){
+  if (!models.length) { document.getElementById("modelGroups").innerHTML = ""; return; }
+  const s = state || {};
+  const groups = {};
+  for (const m of models) {
+    const ctx = (m.meta && m.meta.n_ctx) || 0;
+    const key = ctx >= 1048576 ? "1M" : ctx >= 524288 ? "512K" : "256K";
+    (groups[key] = groups[key] || []).push(m);
+  }
+  const order = ["256K","512K","1M"];
+  let html = "";
+  for (const key of order) {
+    if (!groups[key]) continue;
+    html += '<div class="sec"><h2>' + key + '</h2><span class="count">' + groups[key].length + ' мод.</span></div>';
+    html += '<div class="grid models">';
+    for (const m of groups[key]) {
+      const id = m.id;
+      const loaded = s.loaded_preset === id;
+      const loading = !loaded && (s.active === id);
+      const canImg = !!(m.architecture && (m.architecture.input_modalities||[]).indexOf("image") >= 0);
+      const sel = selected === id;
+      html += '<div class="model ' + (loaded?'loaded ':'') + (sel?'sel ':'') + '" onclick="pick(\'' + id + '\')">'
+        + '<div class="row"><span class="name">' + famOf(id) + '</span><span class="chip">' + key + '</span>'
+        + (canImg ? '<span class="chip">vision</span>' : '')
+        + '<span style="flex:1"></span>'
+        + '<span class="badge ' + (loaded?'run':loading?'load':'idle') + '">' + (loaded?'RUNNING':loading?'загрузка':'idle') + '</span></div>'
+        + '<div class="canon">' + id + '</div>'
+        + '<div class="foot">'
+        + '<button class="btn ' + (loaded?'':'primary') + ' small" ' + (loaded?'disabled':'') + ' onclick="startModel(\'' + id + '\', event)">' + (loaded?'Запущена':'▶ Start') + '</button>'
+        + (m.meta && m.meta.preset ? '<span class="canon">' + m.meta.preset + '</span>' : '')
+        + '</div></div>';
+    }
+    html += '</div>';
+  }
+  document.getElementById("modelGroups").innerHTML = html;
+  document.getElementById("modelCount").textContent = models.length + " профилей";
+}
+
+// ---- chat settings (temperature) ----
+const SAMPLING_KEY = "strata_sampling";
+let pendingShared = null;
+let saveTimer = null;
+
+function collectSettings(){
+  return {
+    thinking: document.getElementById("sThink").value,
+    temperature: document.getElementById("sTemp").value,
+    top_p: document.getElementById("sTopp").value,
+    top_k: document.getElementById("sTopk").value,
+    max: document.getElementById("sMax").value,
+    seed: document.getElementById("sSeed").value,
+    share: document.getElementById("sShare").checked
+  };
+}
+function fillSettings(v){
+  if (!v) return false;
+  if (v.thinking) document.getElementById("sThink").value = v.thinking;
+  if (v.temperature !== undefined && v.temperature !== "") document.getElementById("sTemp").value = v.temperature;
+  if (v.top_p !== undefined && v.top_p !== "") document.getElementById("sTopp").value = v.top_p;
+  if (v.top_k !== undefined && v.top_k !== "") document.getElementById("sTopk").value = v.top_k;
+  if (v.max !== undefined && v.max !== null) document.getElementById("sMax").value = v.max;
+  if (v.seed !== undefined && v.seed !== null) document.getElementById("sSeed").value = v.seed;
+  if (v.share !== undefined) document.getElementById("sShare").checked = !!v.share;
+  return true;
+}
+function saveDraft(){
+  const v = collectSettings();
+  try { localStorage.setItem(SAMPLING_KEY, JSON.stringify(v)); } catch(e){}
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(function(){ saveServer(v); }, 600);
+}
+async function saveServer(v){
+  try {
+    await api("/manager/sampling", { method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify(v) });
+  } catch(e){}
+}
+function sharedBody(v){
+  const d = { reasoning_effort: v.thinking || "high" };
+  d.temperature = +v.temperature || 0;
+  d.top_p = +v.top_p;
+  d.top_k = +v.top_k;
+  if (v.max !== "" && v.max != null) d.max_tokens = +v.max;
+  if (v.seed !== "" && v.seed != null) d.seed = +v.seed;
+  return { defaults: d };
+}
+async function pushShared(v){
+  return await api("/settings", { method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify(sharedBody(v)) });
+}
+async function tryApplyPending(){
+  if (!pendingShared) return;
+  try {
+    const r = await pushShared(pendingShared);
+    if (r.status === 401) { showKey(true); return; }
+    if (r.ok) {
+      sharedOn = true;
+      document.getElementById("sStatus").textContent = "восстановлены последние defaults";
+      pendingShared = null;
+    }
+  } catch(e){}
+}
+async function loadSettings(){
+  let saved = null;
+  // 1) the manager's stored copy: survives restarts and is shared by every browser
+  try {
+    const r = await api("/manager/sampling");
+    if (r.ok) { const j = await r.json(); if (j && Object.keys(j).length) saved = j; }
+  } catch(e){}
+  // 2) this browser's draft (changes not applied yet)
+  if (!saved) { try { const s = localStorage.getItem(SAMPLING_KEY); if (s) saved = JSON.parse(s); } catch(e){} }
+  if (saved) fillSettings(saved);
+  // 3) the engine's current shared defaults
+  try {
+    const r = await api("/settings");
+    if (r.status === 401) { showKey(true); return; }
+    if (r.ok) {
+      const d = await r.json();
+      const eng = d.defaults || {};
+      if (!saved) {
+        fillSettings({ thinking: eng.reasoning_effort, temperature: eng.temperature, top_p: eng.top_p,
+                       top_k: eng.top_k, max: eng.max_tokens, seed: eng.seed, share: !!d.shared });
+      }
+      sharedOn = !!d.shared;
+      if (!saved) document.getElementById("sShare").checked = sharedOn;
+      document.getElementById("sStatus").textContent = sharedOn ? "общие defaults включены" : "общие defaults выключены";
+      // the saved copy wins: put it back when this model's engine has no defaults
+      if (saved && saved.share && !d.shared) pendingShared = saved;
+    }
+  } catch(e) {
+    if (saved && saved.share) pendingShared = saved;
+  }
+  if (pendingShared) tryApplyPending();
+}
+async function applyIdle(){
+  const on = document.getElementById("idleOn").value === "1";
+  const min = Math.max(1, Math.min(180, +document.getElementById("idleMin").value || 15));
+  try {
+    let r = await api("/manager/idle-minutes?n=" + min);
+    if (r.status === 401) { showKey(true); return; }
+    r = await api("/manager/keep-warm?on=" + (on ? "1" : "0"));
+    if (r.status === 401) { showKey(true); return; }
+    idleLoaded = false;
+    toast("выгрузка: " + (on ? min + " мин" : "выкл"));
+    setTimeout(refresh, 400);
+  } catch(e){ toast("ошибка выгрузки"); }
+}
+async function applySettings(){
+  const v = collectSettings();
+  saveDraft();
+  await saveServer(v);
+  if (!v.share) {
+    try {
+      const r = await api("/settings", { method:"POST", headers:{"Content-Type":"application/json"},
+        body: JSON.stringify({defaults:null}) });
+      if (r.status === 401) { showKey(true); return; }
+      sharedOn = false;
+      document.getElementById("sStatus").textContent = "сохранено; общие defaults выключены";
+      toast("настройки сохранены");
+    } catch(e){ toast("ошибка настроек"); }
+    return;
+  }
+  try {
+    const r = await pushShared(v);
+    if (r.status === 401) { showKey(true); return; }
+    const j = await r.json();
+    if (!r.ok) throw new Error((j.error && j.error.message) || ("HTTP " + r.status));
+    sharedOn = !!j.shared;
+    document.getElementById("sStatus").textContent = "сохранено и применено как defaults";
+    toast("настройки применены");
+  } catch(e){ document.getElementById("sStatus").textContent = "ошибка: " + e.message; toast("ошибка настроек"); }
+}
+async function resetSettings(){
+  document.getElementById("sShare").checked = false;
+  try { localStorage.removeItem(SAMPLING_KEY); } catch(e){}
+  await saveServer({});
+  pendingShared = null;
+  try {
+    const r = await api("/settings", { method:"POST", headers:{"Content-Type":"application/json"},
+      body: JSON.stringify({defaults:null}) });
+    if (r.ok) { sharedOn = false; document.getElementById("sStatus").textContent = "defaults сброшены"; toast("сброшено"); }
+  } catch(e){}
+}
+
+refresh();
+loadSettings();
+["sThink","sTemp","sTopp","sTopk","sMax","sSeed","sShare"].forEach(function(id){
+  const el = document.getElementById(id);
+  el.addEventListener("input", saveDraft);
+  el.addEventListener("change", saveDraft);
+});
+setInterval(refresh, 1000);
+</script>
+</body>
+</html>

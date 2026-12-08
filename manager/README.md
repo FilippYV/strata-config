@@ -1,0 +1,77 @@
+# Strata Manager (необязательный компонент)
+
+Один процесс `manager.exe`, который держит движок Strata за фиксированным портом и
+переключает модель по запросу из opencode. Без менеджера opencode подключается к
+движку напрямую, но смена модели означает перезапуск пресета вручную.
+
+```
+opencode :8080  ->  manager.exe  ->  strata engine :8081
+```
+
+## Сборка
+
+Нужен только .NET Framework 4 (входит в Windows), без SDK:
+
+```bat
+manager\build.bat
+```
+
+Появится `manager\manager.exe`. Готовый exe в git не лежит.
+
+## Настройка
+
+1. Скопируйте `router.example.json` в `router.json`.
+2. Скопируйте `groups.example.json` в `groups.json`.
+3. В `router.json` поправьте пути под свою машину:
+   - `strata_cmd` — путь к `strata.cmd`;
+   - `api_key_file` — файл с ключом (тот же, что у opencode и launch-скриптов);
+   - `work_dir` — папка, где запускается Strata;
+   - `groups_file`, `log` — файлы менеджера;
+   - в каждом `launch`: `--model-path` и `--data-dir`.
+4. Проверьте конфиг без запуска портов:
+
+```bat
+manager\manager.exe --self-check
+```
+
+5. Запустите:
+
+```bat
+manager\manager.exe
+```
+
+Менеджер слушает `public_port` (по умолчанию 8080), движок — `engine_port` (8081).
+Модели из `router.json` появляются в `/v1/models`; при выборе модели opencode
+менеджер сам останавливает старый пресет и поднимает новый.
+
+## Доступ по сети
+
+Для LAN/Tailscale менеджер регистрирует wildcard-адрес. Один раз из консоли
+администратора:
+
+```bat
+netsh http add urlacl url=http://+:8080/ user=%USERNAME%
+```
+
+Без этого менеджер откатится на `localhost` и запишет причину в `bind.log`.
+Запросы не с loopback требуют ключ из `api_key_file`.
+
+## Полезные команды
+
+```bat
+curl -H "Authorization: Bearer <key>" http://127.0.0.1:8080/v1/models
+curl http://127.0.0.1:8080/manager/state
+curl -X POST "http://127.0.0.1:8080/manager/start?model=gyro-s-256k"
+curl -X POST http://127.0.0.1:8080/manager/stop
+```
+
+Встроенная панель: `http://127.0.0.1:8080/dash/`.
+Внешняя панель Monitor: `dashboard\server.py` на порту 8090 (см. `dashboard\README.md`).
+
+## Ограничения
+
+- Пути в `router.json` не раскрывают переменные окружения — пишите абсолютные.
+- `clock_args`/`clock_script` нужны только для фиксации частот Tesla P100;
+  на обычной карте оставьте их пустыми.
+- `manager.exe` привязан к своей папке: `router.json` и `dashboard.html` должны
+  лежать рядом с exe.

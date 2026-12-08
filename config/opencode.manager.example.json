@@ -1,0 +1,78 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+
+  // Strata manager: one port, model switching from the opencode model picker.
+  // Start manager.exe first; it keeps the engine on engine_port and swaps presets.
+  //
+  // Copy this file to %USERPROFILE%\.config\opencode\opencode.json.
+  // The model ids below are the `id` values from manager\router.json.
+  // Set STRATA_API_KEY to the contents of api-key.txt.
+  "model": "strata_manager/gyro-s-256k#high",
+  "small_model": "strata_manager/gyro-s-256k#low",
+
+  "providers": {
+    "strata_manager": {
+      "name": "Strata manager (8080)",
+      "package": "aisdk:@ai-sdk/openai-compatible",
+      "settings": {
+        "baseURL": "http://127.0.0.1:8080/v1",
+        "apiKey": "{env:STRATA_API_KEY}"
+      },
+      "compatibility": {
+        "reasoningField": "reasoning_content",
+        "maxTokensField": "max_tokens"
+      },
+      "models": {
+        "gyro-s-256k": {
+          "name": "Gyro-S 256k k8v4 (vision on CPU)",
+          "capabilities": {
+            "tools": true,
+            "input": ["text", "image"],
+            "output": ["text"],
+            "reasoning": { "supported": true }
+          },
+          "limit": { "context": 262144, "output": 8192 },
+          "variants": [
+            { "id": "none", "body": { "reasoning_effort": "none" } },
+            { "id": "low", "body": { "reasoning_effort": "low" } },
+            { "id": "medium", "body": { "reasoning_effort": "medium" } },
+            { "id": "high", "body": { "reasoning_effort": "high" } },
+            { "id": "xhigh", "body": { "reasoning_effort": "xhigh" } }
+          ]
+        },
+        "gyro-m-256k": {
+          "name": "Gyro-M 256k k8v4 (vision on CPU)",
+          "capabilities": {
+            "tools": true,
+            "input": ["text", "image"],
+            "output": ["text"],
+            "reasoning": { "supported": true }
+          },
+          "limit": { "context": 262144, "output": 8192 },
+          "variants": [
+            { "id": "none", "body": { "reasoning_effort": "none" } },
+            { "id": "low", "body": { "reasoning_effort": "low" } },
+            { "id": "medium", "body": { "reasoning_effort": "medium" } },
+            { "id": "high", "body": { "reasoning_effort": "high" } },
+            { "id": "xhigh", "body": { "reasoning_effort": "xhigh" } }
+          ]
+        },
+        "gyro-s-128k": {
+          "name": "Gyro-S 128k (fast start)",
+          "capabilities": {
+            "tools": true,
+            "input": ["text", "image"],
+            "output": ["text"],
+            "reasoning": { "supported": true }
+          },
+          "limit": { "context": 131072, "output": 8192 },
+          "variants": [
+            { "id": "none", "body": { "reasoning_effort": "none" } },
+            { "id": "low", "body": { "reasoning_effort": "low" } },
+            { "id": "high", "body": { "reasoning_effort": "high" } }
+          ]
+        }
+      }
+    }
+  }
+}
