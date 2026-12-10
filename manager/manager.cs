@@ -57,6 +57,10 @@ namespace StrataManager
     private string errLine = "";
     private readonly List<string> log = new List<string>();
     private long lastActivity = DateTime.UtcNow.Ticks;
+    // model requests currently being served (waiting for a swap, prefilling, streaming):
+    // idle eviction must not stop the engine under them, and the idle countdown starts
+    // when the last one finishes, not when it arrived
+    private int inFlight;
 
     private bool idleEnabled;
     private int idleMinutes;
@@ -495,19 +499,42 @@ namespace StrataManager
     public void IdleTick()
     {
       if (!idleEnabled) return;
-      lock (gate) { if (loadedDone == null) return; }
+      lock (gate) { if (loadedDone == null || inFlight > 0) return; }
       // a swap in progress owns the engine: skip this tick, retry on the next
       if (!Monitor.TryEnter(swapGate)) return;
       try {
-        double idleMin = (DateTime.UtcNow.Ticks - lastActivity) / 600000000.0;
-        if (idleMin >= idleMinutes) {
-          LogLine("idle eviction after " + (int)idleMin + " min");
-          StopEngineLocked();
+        // re-check under the locks we now hold: a request that arrived while we waited
+        // for swapGate owns the engine and must not be evicted mid-prefill/mid-decode
+        double idleMin;
+        lock (gate) {
+          if (inFlight > 0) return;
+          idleMin = (DateTime.UtcNow.Ticks - lastActivity) / 600000000.0;
+          if (idleMin < idleMinutes) return;
         }
+        LogLine("idle eviction after " + (int)idleMin + " min");
+        StopEngineLocked();
       } finally { Monitor.Exit(swapGate); }
     }
 
     public void Touch() { lastActivity = DateTime.UtcNow.Ticks; }
+
+    // the router brackets every forwarded model request with these: while a request is
+    // in flight the engine is working, not idle, however long a big-context prefill takes
+    public void BeginRequest()
+    {
+      lock (gate) { inFlight++; lastActivity = DateTime.UtcNow.Ticks; }
+    }
+
+    public void EndRequest()
+    {
+      lock (gate) {
+        if (inFlight > 0) inFlight--;
+        // the idle countdown starts when the model goes idle: a request that just
+        // finished a 20-minute prefill must not be evicted by the next tick
+        lastActivity = DateTime.UtcNow.Ticks;
+        Monitor.PulseAll(gate);
+      }
+    }
 
     // ---- warm-up ------------------------------------------------------------
 
@@ -611,6 +638,8 @@ namespace StrataManager
     public bool CustomActive { get { return Snapshot().CustomLoaded; } }
 
     public bool SwapRunning { get { lock (gate) return active != null; } }
+    // model requests being served right now: >0 keeps idle eviction away
+    public int InFlight { get { lock (gate) return inFlight; } }
     public string ActivePreset { get { lock (gate) return active ?? ""; } }
 
     public string SelectedId { get { return selectedId; } set { selectedId = value; } }

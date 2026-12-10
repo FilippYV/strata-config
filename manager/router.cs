@@ -65,30 +65,34 @@ namespace StrataManager
 
       if (path.StartsWith("/v1/")) {
         // only model traffic counts as activity: the UI ticker and the metrics poller hit
-        // the public port every second, which would keep idle eviction permanently awake
-        Touch();
-        byte[] body = ctx.Request.HttpMethod == "POST" ? ReadBody(ctx.Request.InputStream) : null;
-        Spec spec = Resolve(ExtractModel(body));
-        if (spec == null) {
-          WriteJson(ctx, 400, "{\"error\":{\"code\":\"unknown_model\",\"message\":\"no preset for the requested model id\"}}");
-          return;
-        }
-        SelectedId = spec.Id;
-        ProbeResult p = ProbeNow();
-        // a freshly started engine is cold: the first model request pays for reading the
-        // experts it needs, so run one short chat before forwarding this one (the wait is
-        // the same work the caller's prompt would do first, just off its critical path)
-        if (p != null && p.Loaded && p.Id == spec.Canonical) { EnsureWarm(spec.Canonical); Forward(ctx, spec.Canonical, body); return; }
-        if (!WaitCanonical(spec, Cfg.SwapTimeoutSeconds * 1000)) {
-          p = ProbeNow();
+        // the public port every second, which would keep idle eviction permanently awake.
+        // the request stays in flight until Forward returns: a big-context prefill can
+        // outlast idle_minutes, and a stop under it kills the answer
+        BeginRequest();
+        try {
+          byte[] body = ctx.Request.HttpMethod == "POST" ? ReadBody(ctx.Request.InputStream) : null;
+          Spec spec = Resolve(ExtractModel(body));
+          if (spec == null) {
+            WriteJson(ctx, 400, "{\"error\":{\"code\":\"unknown_model\",\"message\":\"no preset for the requested model id\"}}");
+            return;
+          }
+          SelectedId = spec.Id;
+          ProbeResult p = ProbeNow();
+          // a freshly started engine is cold: the first model request pays for reading the
+          // experts it needs, so run one short chat before forwarding this one (the wait is
+          // the same work the caller's prompt would do first, just off its critical path)
           if (p != null && p.Loaded && p.Id == spec.Canonical) { EnsureWarm(spec.Canonical); Forward(ctx, spec.Canonical, body); return; }
-          ctx.Response.Headers["Retry-After"] = "10";
-          WriteJson(ctx, 503, "{\"error\":{\"code\":\"swap_timeout\",\"message\":\"model switch is still loading\"}}");
+          if (!WaitCanonical(spec, Cfg.SwapTimeoutSeconds * 1000)) {
+            p = ProbeNow();
+            if (p != null && p.Loaded && p.Id == spec.Canonical) { EnsureWarm(spec.Canonical); Forward(ctx, spec.Canonical, body); return; }
+            ctx.Response.Headers["Retry-After"] = "10";
+            WriteJson(ctx, 503, "{\"error\":{\"code\":\"swap_timeout\",\"message\":\"model switch is still loading\"}}");
+            return;
+          }
+          EnsureWarm(spec.Canonical);
+          Forward(ctx, spec.Canonical, body);
           return;
-        }
-        EnsureWarm(spec.Canonical);
-        Forward(ctx, spec.Canonical, body);
-        return;
+        } finally { EndRequest(); }
       }
 
       WriteJson(ctx, 404, "{\"error\":{\"code\":\"not_found\"}}");
@@ -144,7 +148,10 @@ namespace StrataManager
         // at once and let the pool thread finish it
         string canon = Snapshot().LoadedCanonical;
         if (string.IsNullOrEmpty(canon)) { WriteJson(ctx, 409, "{\"ok\":false,\"error\":\"engine not loaded\"}"); return; }
-        ThreadPool.QueueUserWorkItem(delegate(object o) { try { EnsureWarm(canon); } catch { } });
+        ThreadPool.QueueUserWorkItem(delegate(object o) {
+          BeginRequest();
+          try { EnsureWarm(canon); } catch { } finally { EndRequest(); }
+        });
         WriteJson(ctx, 202, "{\"ok\":true,\"warmup\":\"" + Escape(canon) + "\"}");
         return;
       }
@@ -428,6 +435,7 @@ namespace StrataManager
       sb.Append(",\"context\":" + st.LoadedCtx + ",\"image\":" + (st.LoadedImage ? "true" : "false"));
       sb.Append(",\"selected\":\"" + Escape(SelectedId) + "\"");
       sb.Append(",\"idle_enabled\":" + (IdleOn ? "true" : "false") + ",\"idle_minutes\":" + IdleMin);
+      sb.Append(",\"inflight\":" + InFlight);
       sb.Append(",\"warm\":" + (EngineWarm ? "true" : "false") + ",\"warmup_s\":" + WarmupSeconds);
       sb.Append(",\"error\":\"" + Escape(st.ErrLine) + "\"");
       sb.Append(",\"manager_mib\":" + ManagerMib.ToString("F1", CultureInfo.InvariantCulture));
