@@ -106,6 +106,13 @@
   .st.on.err{background:var(--err);border-color:var(--err);color:#2a0c0a}
   .kv{display:flex;justify-content:space-between;gap:8px;font-size:12.5px;padding:3px 0;color:var(--muted)}
   .kv b{color:var(--fg);font-weight:600}
+  .mon-stats{margin-top:10px}
+  .mon-stats .kv{display:grid;grid-template-columns:1fr 68px 92px;gap:8px;text-align:right}
+  .mon-stats .kv>span{text-align:left}
+  .mon-stats__head{display:grid;grid-template-columns:1fr 68px 92px;gap:8px;font-size:9.5px;letter-spacing:.07em;
+                   text-transform:uppercase;color:var(--muted);padding-bottom:2px;text-align:right;white-space:nowrap}
+  .mon-stats__head>span:first-child{text-align:left}
+  .mon-stats b{font-variant-numeric:tabular-nums}
   .chart{width:100%;height:70px;display:block;margin-top:8px}
   .mon-hw .metric .v{font-size:19px}
   table{width:100%;border-collapse:collapse;font-size:12px}
@@ -216,14 +223,16 @@
       <div class="k" style="font-size:11px;letter-spacing:.09em;text-transform:uppercase;color:var(--muted)">Model</div>
       <div style="font-weight:700;font-size:16px;margin:4px 0 2px" id="monModel">—</div>
       <div style="color:var(--muted);font-size:12px" id="monModelSub">—</div>
-      <div style="margin-top:10px">
-        <div class="kv"><span>Decode avg</span><b id="monDecode">—</b></div>
-        <div class="kv"><span>Prefill avg</span><b id="monPrefill">—</b></div>
-        <div class="kv"><span>Per request</span><b id="monPerReq">—</b></div>
-        <div class="kv"><span>Prompt reused</span><b id="monReused">—</b></div>
-        <div class="kv"><span>MTP hit</span><b id="monMtp">—</b></div>
-        <div class="kv"><span id="monSinceLabel">Since</span><b id="monSince">—</b></div>
+      <div class="mon-stats">
+        <div class="mon-stats__head"><span></span><span>last</span><span id="monRangeHead">since start</span></div>
+        <div class="kv"><span>Decode t/s</span><b id="monDecodeLast">—</b><b id="monDecode">—</b></div>
+        <div class="kv"><span>Prefill t/s</span><b id="monPrefillLast">—</b><b id="monPrefill">—</b></div>
+        <div class="kv"><span>MTP hit</span><b id="monMtpLast">—</b><b id="monMtp">—</b></div>
+        <div class="kv"><span>Prompt reused</span><b id="monReusedLast">—</b><b id="monReused">—</b></div>
+        <div class="kv"><span>Prompt tok</span><b id="monPromptLast">—</b><b id="monPromptAvg">—</b></div>
+        <div class="kv"><span>Output tok</span><b id="monOutputLast">—</b><b id="monOutputAvg">—</b></div>
       </div>
+      <div class="kv" style="margin-top:6px"><span id="monSinceLabel">Since</span><b id="monSince">—</b></div>
     </div>
   </div>
 
@@ -614,12 +623,35 @@ function renderMonitor(m, eng, live, hw, hs, tot){
   const delta = key => Math.max(0, num(tot[key]) - (baseline ? num(baseline[key]) : 0));
   const promptTok = delta("prompt_tokens"), reusedSum = delta("reused");
   const promptMs = delta("prompt_ms"), decodeMs = delta("decode_ms"), outTok = delta("output_tokens");
+  const reqsSince = baseline ? Math.max(0, num(tot.requests) - num(baseline.requests)) : num(tot.requests);
   const decodeAvg = (decodeMs > 0 && outTok > 0) ? (outTok/(decodeMs/1000)) : null;
-  const prefillAvg = (promptMs > 0 && promptTok > 0) ? (promptTok/(promptMs/1000)) : null;
-  document.getElementById("monDecode").textContent = decodeAvg ? decodeAvg.toFixed(1) + " t/s" : "—";
-  document.getElementById("monPrefill").textContent = prefillAvg ? prefillAvg.toFixed(0) + " t/s" : "—";
-  document.getElementById("monPerReq").textContent = lastSince ? (lastSince.prompt_tokens + " in · " + lastSince.output_tokens + " out") : "—";
-  document.getElementById("monReused").textContent = promptTok ? (Math.round(100*reusedSum/promptTok) + "%") : "—";
+  // prefill speed is about NEW prompt tokens: prompt_tokens includes the reused
+  // prefix, which the engine restores from cache without running prefill on it
+  const newTokSum = Math.max(0, promptTok - reusedSum);
+  const prefillAvg = (promptMs > 0 && newTokSum > 0) ? (newTokSum/(promptMs/1000)) : null;
+  const reusedPct = promptTok ? (100*reusedSum/promptTok) : null;
+  // last request: the newest row after the baseline (the same row the table shows)
+  const newTokensOf = r => (r.prompt_read != null && num(r.prompt_read) > 0) ? num(r.prompt_read)
+    : Math.max(0, num(r.prompt_tokens) - num(r.reused));
+  const lastDec = lastSince && num(lastSince.decode_ms) > 0
+    ? (num(lastSince.output_tokens)/(num(lastSince.decode_ms)/1000)) : null;
+  const lastPre = lastSince && num(lastSince.prompt_ms) > 0 && newTokensOf(lastSince) > 0
+    ? (newTokensOf(lastSince)/(num(lastSince.prompt_ms)/1000)) : null;
+  const lastReusedPct = lastSince && num(lastSince.prompt_tokens)
+    ? (100*num(lastSince.reused)/num(lastSince.prompt_tokens)) : null;
+  const lastMtpPct = lastSince && num(lastSince.drafts_offered) > 0
+    ? (100*num(lastSince.drafts_accepted)/num(lastSince.drafts_offered)) : null;
+  const tpsText = (v, digits) => v != null ? v.toFixed(digits) : "—";
+  const pctText = (v, digits) => v != null ? v.toFixed(digits) + "%" : "—";
+  document.getElementById("monDecodeLast").textContent = tpsText(lastDec, 1);
+  document.getElementById("monDecode").textContent = tpsText(decodeAvg, 1);
+  document.getElementById("monPrefillLast").textContent = tpsText(lastPre, 0);
+  document.getElementById("monPrefill").textContent = tpsText(prefillAvg, 0);
+  document.getElementById("monReusedLast").textContent = pctText(lastReusedPct, 0);
+  document.getElementById("monReused").textContent = pctText(reusedPct, 0);
+  const lastMtpEl = document.getElementById("monMtpLast");
+  lastMtpEl.textContent = pctText(lastMtpPct, 1);
+  lastMtpEl.title = lastSince ? ((lastSince.drafts_accepted||0) + " / " + (lastSince.drafts_offered||0) + " draft tokens accepted") : "";
   // MTP draft acceptance: totals has the sums, recent request rows keep the fallback
   // for engines that report drafts only per request
   let mtpOffered, mtpAccepted;
@@ -632,9 +664,15 @@ function renderMonitor(m, eng, live, hw, hs, tot){
   }
   const mtpPct = mtpOffered > 0 ? (100*mtpAccepted/mtpOffered) : null;
   const mtpEl = document.getElementById("monMtp");
-  mtpEl.textContent = mtpPct != null ? (mtpPct.toFixed(1) + "%") : "—";
+  mtpEl.textContent = pctText(mtpPct, 1);
   mtpEl.title = mtpPct != null ? (mtpAccepted + " / " + mtpOffered + " draft tokens accepted") : "";
-  const reqsSince = baseline ? Math.max(0, num(tot.requests) - num(baseline.requests)) : num(tot.requests);
+  const lastTokEl = document.getElementById("monPromptLast");
+  lastTokEl.textContent = lastSince ? String(num(lastSince.prompt_tokens)) : "—";
+  const lastOutEl = document.getElementById("monOutputLast");
+  lastOutEl.textContent = lastSince ? String(num(lastSince.output_tokens)) : "—";
+  document.getElementById("monPromptAvg").textContent = reqsSince > 0 ? String(Math.round(promptTok/reqsSince)) : "—";
+  document.getElementById("monOutputAvg").textContent = reqsSince > 0 ? String(Math.round(outTok/reqsSince)) : "—";
+  document.getElementById("monRangeHead").textContent = baseline ? "since clear" : "since start";
   document.getElementById("monSinceLabel").textContent = baseline ? "Since clear" : "Since";
   const sinceTime = baseline ? Number(baseline.time) : num(tot.since);
   if (sinceTime) {
@@ -682,7 +720,9 @@ function renderMonitor(m, eng, live, hw, hs, tot){
   } else {
     body.innerHTML = shownReqs.map(r => {
       const t = r.time ? new Date(r.time*1000).toLocaleTimeString() : "—";
-      const pre = (r.prompt_ms > 0) ? (r.prompt_tokens/(r.prompt_ms/1000)).toFixed(0) : "—";
+      const newTok = (r.prompt_read != null && Number(r.prompt_read) > 0) ? Number(r.prompt_read)
+        : Math.max(0, Number(r.prompt_tokens) - Number(r.reused));
+      const pre = (r.prompt_ms > 0 && newTok > 0) ? (newTok/(r.prompt_ms/1000)).toFixed(0) : "—";
       const dec = (r.decode_ms > 0) ? (r.output_tokens/(r.decode_ms/1000)).toFixed(1) : "—";
       const mtp = (r.drafts_offered > 0) ? ((100*r.drafts_accepted/r.drafts_offered).toFixed(1)+"%") : "—";
       const mtpTitle = (r.drafts_accepted||0) + " / " + (r.drafts_offered||0) + " draft tokens accepted";
