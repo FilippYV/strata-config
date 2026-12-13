@@ -274,25 +274,39 @@ namespace StrataManager
 
     public OpResult Stop()
     {
+      return Stop(null);
+    }
+
+    // caller can pass the profile from StatusTick: launch --status may report
+    // nothing for a stuck engine, but runtime stop still knows the profile
+    public OpResult Stop(string profile)
+    {
       OpResult r = new OpResult();
       Stopwatch sw = Stopwatch.StartNew();
       string so, se;
-      int code = RunCli("launch --stop --yes --output json", 60000, out so, out se);
+      RunCli("launch --stop --yes --output json", 60000, out so, out se);
       ProbeResult p = Probe(cfg.EnginePort);
       if (p != null) {
-        string so2, se2;
-        RunCli("launch --status --output json", 10000, out so2, out se2);
-        Dictionary<string, object> d = Json.Parse(so2);
-        List<object> running = Json.List(Json.Get(d, "running"));
-        if (running.Count > 0) {
-          Dictionary<string, object> first = Json.Dict(running[0]);
-          string profile = Json.Str(first, "profile", "");
-          if (profile.Length > 0) RunCli("runtime stop --profile " + profile + " --output json", 60000, out so2, out se2);
+        string prof = profile ?? "";
+        if (prof.Length == 0) {
+          string so2, se2;
+          RunCli("launch --status --output json", 10000, out so2, out se2);
+          Dictionary<string, object> d = Json.Parse(so2);
+          List<object> running = Json.List(Json.Get(d, "running"));
+          if (running.Count > 0) {
+            Dictionary<string, object> first = Json.Dict(running[0]);
+            prof = Json.Str(first, "profile", "");
+          }
+        }
+        if (prof.Length > 0) {
+          string so3, se3;
+          RunCli("runtime stop --profile " + prof + " --output json", 60000, out so3, out se3);
         }
       }
       r.Seconds = (int)sw.Elapsed.TotalSeconds;
-      r.Ok = Probe(cfg.EnginePort) == null;
-      r.Message = Trim(so + " " + se, 200);
+      p = Probe(cfg.EnginePort);
+      r.Ok = p == null;
+      r.Message = r.Ok ? "stopped" : "engine is still running after launch/runtime stop";
       return r;
     }
 

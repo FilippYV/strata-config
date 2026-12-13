@@ -108,11 +108,13 @@ namespace StrataManager
       Dictionary<string, object> d = Eng.StatusCli();
       List<object> running = d != null ? Json.List(Json.Get(d, "running")) : new List<object>();
       if (running.Count == 0) {
-        profileSlug = "";
-        hostPid = 0;
-        childPid = 0;
+        // launch --status lags behind a start: only clear the pids when the engine
+        // is really gone, otherwise the dashboard loses pid 0/0 while it is serving
         if (ProbeNow() == null) {
           // the engine vanished (crash/kill): whatever was warm is gone with it
+          profileSlug = "";
+          hostPid = 0;
+          childPid = 0;
           ClearWarm();
           NoteEngineGone();
         }

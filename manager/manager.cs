@@ -431,7 +431,7 @@ namespace StrataManager
           // not loaded: stop it before starting, otherwise launch --restart reuses
           // the stuck process and every retry fails the same way
           if (p != null) {
-            OpResult s = Eng.Stop();
+            OpResult s = Eng.Stop(profileSlug);
             LogLine("stop before switch: " + (s.Ok ? "ok" : "fail") + " " + s.Seconds + "s");
           }
           // the engine is gone: a stop that raced us in is now done, so honour it
@@ -563,7 +563,7 @@ namespace StrataManager
         stopPending = true;
         Monitor.PulseAll(gate);
       }
-      OpResult r = Eng.Stop();
+      OpResult r = Eng.Stop(profileSlug);
       LogLine("stop: " + (r.Ok ? "ok" : "fail") + " " + r.Seconds + "s");
       lock (gate) {
         loadedDone = null;
@@ -576,7 +576,7 @@ namespace StrataManager
         forceStop = false;
         EndPhaseLocked();
         stopPending = false;
-        errLine = "";
+        errLine = r.Ok ? "" : "stop: " + r.Message;
         Monitor.PulseAll(gate);
       }
       // the CLI may keep an entry for a profile that is not listening anymore: clear it
@@ -1150,7 +1150,7 @@ namespace StrataManager
           // any live engine (including a running but unloaded one) must be stopped
           // before a custom launch: launch --restart would otherwise reuse it
           if (p != null) {
-            OpResult s = Eng.Stop();
+            OpResult s = Eng.Stop(profileSlug);
             LogLine("stop before custom launch: " + (s.Ok ? "ok" : "fail") + " " + s.Seconds + "s");
           }
           if (Cancelled(spec.Preset)) {

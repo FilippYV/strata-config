@@ -353,19 +353,24 @@ namespace StrataManager
         res = e.Response as HttpWebResponse;
         if (res == null) { WriteJson(ctx, 502, "{\"error\":{\"code\":\"engine_unreachable\",\"message\":\"" + Escape(e.Message) + "\"}}"); return; }
       }
-      ctx.Response.StatusCode = (int)res.StatusCode;
-      ctx.Response.ContentType = res.ContentType;
-      Stream src = res.GetResponseStream();
-      byte[] buf = new byte[16384];
-      int n;
       try {
-        while ((n = src.Read(buf, 0, buf.Length)) > 0) {
-          ctx.Response.OutputStream.Write(buf, 0, n);
-          ctx.Response.OutputStream.Flush();
+        ctx.Response.StatusCode = (int)res.StatusCode;
+        ctx.Response.ContentType = res.ContentType;
+        using (Stream src = res.GetResponseStream()) {
+          byte[] buf = new byte[16384];
+          int n;
+          try {
+            while ((n = src.Read(buf, 0, buf.Length)) > 0) {
+              ctx.Response.OutputStream.Write(buf, 0, n);
+              ctx.Response.OutputStream.Flush();
+            }
+          } catch (Exception) { req.Abort(); }
         }
-      } catch (Exception) { req.Abort(); }
-      ctx.Response.Close();
-      res.Close();
+      } finally {
+        // a client that vanished mid-stream must not leak the response/stream
+        try { res.Close(); } catch { }
+        try { ctx.Response.Close(); } catch { }
+      }
     }
 
     private static void WriteJson(HttpListenerContext ctx, int code, string json)
@@ -416,18 +421,23 @@ namespace StrataManager
 
     private string CatalogJson()
     {
+      // one list and one engine snapshot for the whole response: a concurrent
+      // AddModel/ApplyConfig must not throw or mix two states in one catalog
+      List<Spec> specs;
+      State st;
+      lock (gate) {
+        specs = new List<Spec>(Specs);
+        st = Snapshot();
+      }
       StringBuilder sb = new StringBuilder();
       sb.Append("{\"object\":\"list\",\"data\":[");
       bool first = true;
-      foreach (Spec s in Specs) {
+      foreach (Spec s in specs) {
         if (!first) sb.Append(',');
         first = false;
         sb.Append("{\"id\":\"" + Escape(s.Id) + "\",\"object\":\"model\",\"owned_by\":\"strata-manager\"");
         sb.Append(",\"meta\":{\"n_ctx\":" + s.Context + ",\"preset\":\"" + Escape(s.Preset) + "\"}");
         sb.Append(",\"architecture\":{\"input_modalities\":[" + (s.Image ? "\"text\",\"image\"" : "\"text\"") + "],\"output_modalities\":[\"text\"]}");
-        // one snapshot for the whole catalog: reading the fields per model could mix
-        // two different engine states while the worker swaps
-        State st = Snapshot();
         bool loaded = !st.CustomLoaded && st.LoadedCanonical == s.Canonical && st.LoadedDone == s.Preset;
         sb.Append(",\"status\":{\"value\":\"" + (loaded ? "loaded" : "not-loaded") + "\"}");
         sb.Append('}');

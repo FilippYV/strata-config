@@ -38,6 +38,9 @@ internal static class ManagerStateTests
     Run("RequestCustom yields to a newer request", RequestCustomYields);
     Run("forward timeout config parses and saves", ForwardTimeoutConfig);
     Run("launch JSON becomes a human-readable error", ParseLaunchResultTest);
+    Run("catalog uses one snapshot for every model", CatalogOneSnapshot);
+    Run("status tick keeps pids while the engine is alive", StatusTickKeepsPids);
+    Run("stop reports a still-running engine instead of raw JSON", StopStillRunning);
     Run("dashboard assets bypass remote auth, data paths do not", DashboardAssetsExempt);
     Run("canonical + context picks the right 256K/512K variant", CanonicalContextMatch);
     Run("probe treats a running unloaded engine as present", ProbeUnloadedEngine);
@@ -278,6 +281,108 @@ internal static class ManagerStateTests
     Assert(at256 == "qwen4-ud-q8-256k", "256K context mapped to " + at256);
     Assert(at512 == "qwen4-ud-q8-512k", "512K context mapped to " + at512);
     Assert(unknown == "qwen4-ud-q8-256k", "unknown context must fall back to the first variant");
+  }
+
+  private static TcpListener StartLoadedEngine(int requests, out int port)
+  {
+    TcpListener listener = new TcpListener(IPAddress.Loopback, 0);
+    listener.Start();
+    port = ((IPEndPoint)listener.LocalEndpoint).Port;
+    Thread server = new Thread(delegate() {
+      try {
+        for (int i = 0; i < requests; i++) {
+          using (TcpClient client = listener.AcceptTcpClient())
+          using (NetworkStream ns = client.GetStream()) {
+            byte[] buf = new byte[4096];
+            int total = 0;
+            while (total < buf.Length) {
+              int n = ns.Read(buf, total, buf.Length - total);
+              if (n <= 0) break;
+              total += n;
+              if (Encoding.ASCII.GetString(buf, 0, total).IndexOf("\r\n\r\n", StringComparison.Ordinal) >= 0) break;
+            }
+            string req = Encoding.ASCII.GetString(buf, 0, total);
+            string body = req.StartsWith("GET /v1/models", StringComparison.Ordinal)
+              ? "{\"object\":\"list\",\"data\":[{\"id\":\"fake-model\",\"meta\":{\"n_ctx\":1024},\"status\":{\"value\":\"loaded\"},\"architecture\":{\"input_modalities\":[\"text\"]}}]}"
+              : "{\"status\":\"ok\",\"loaded\":true,\"model\":\"fake-model\",\"max_context\":1024,\"images\":false}";
+            byte[] b = Encoding.UTF8.GetBytes(body);
+            byte[] h = Encoding.ASCII.GetBytes("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n" +
+              "Content-Length: " + b.Length + "\r\nConnection: close\r\n\r\n");
+            ns.Write(h, 0, h.Length);
+            ns.Write(b, 0, b.Length);
+            ns.Flush();
+          }
+        }
+      } catch { }
+    });
+    server.IsBackground = true;
+    server.Start();
+    return listener;
+  }
+
+  private static void CatalogOneSnapshot()
+  {
+    Manager m = NewManager();
+    Spec q = m.Find("qwen4-ud-q8-512k");
+    Set(m, "loadedDone", q.Preset);
+    Set(m, "loadedCanonical", q.Canonical);
+    Set(m, "loadedCtx", q.Context);
+    Set(m, "loadedImage", q.Image);
+    Set(m, "customLoaded", false);
+    string json = (string)Call(m, "CatalogJson");
+    Dictionary<string, object> d = Json.Parse(json);
+    int loadedCount = 0;
+    string loadedId = "";
+    foreach (object o in Json.List(Json.Get(d, "data"))) {
+      Dictionary<string, object> item = Json.Dict(o);
+      Dictionary<string, object> st = Json.Dict(Json.Get(item, "status"));
+      if (st != null && Json.Str(st, "value", "") == "loaded") {
+        loadedCount++;
+        loadedId = Json.Str(item, "id", "");
+      }
+    }
+    Assert(loadedCount == 1, "expected one loaded model, got " + loadedCount);
+    Assert(loadedId == "qwen4-ud-q8-512k", "wrong loaded model: " + loadedId);
+  }
+
+  private static void StatusTickKeepsPids()
+  {
+    Manager m = NewManager();
+    int port;
+    TcpListener listener = StartLoadedEngine(1, out port);
+    try {
+      m.Cfg.PublicPort = port;
+      Set(m, "profileSlug", "launch-fake");
+      Set(m, "hostPid", 123L);
+      Set(m, "childPid", 456L);
+      m.StatusTick();
+      Assert(Convert.ToInt64(Get(m, "hostPid")) == 123, "host pid was zeroed while the engine is alive");
+      Assert(Convert.ToInt64(Get(m, "childPid")) == 456, "child pid was zeroed while the engine is alive");
+      Assert(Convert.ToString(Get(m, "profileSlug")) == "launch-fake", "profile slug was cleared");
+    } finally {
+      try { listener.Stop(); } catch { }
+    }
+  }
+
+  private static void StopStillRunning()
+  {
+    int port;
+    TcpListener listener = StartLoadedEngine(2, out port);
+    try {
+      string dir = NewTempDir();
+      Config c = new Config();
+      c.EnginePort = port;
+      c.ApiKeyFile = Path.Combine(dir, "missing-key");
+      c.StrataCmd = Path.Combine(dir, "no-such-strata.cmd");
+      c.WorkDir = dir;
+      Engine e = new Engine(c);
+      OpResult r = e.Stop("launch-fake");
+      Assert(!r.Ok, "a still-running engine must not report a successful stop");
+      Assert(r.Message.IndexOf("still running", StringComparison.OrdinalIgnoreCase) >= 0,
+        "stop failure message is not clear: " + r.Message);
+    } finally {
+      try { listener.Stop(); } catch { }
+    }
   }
 
   private static void ParseLaunchResultTest()
