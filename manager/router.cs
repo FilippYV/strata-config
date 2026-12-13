@@ -387,7 +387,8 @@ namespace StrataManager
       ctx.Response.StatusCode = code;
       ctx.Response.ContentType = "application/json";
       ctx.Response.Headers["Cache-Control"] = "no-store";
-      if (code == 401) ctx.Response.Headers["WWW-Authenticate"] = "Bearer";
+      // HttpListenerResponse.Headers rejects the restricted WWW-Authenticate
+      // header; the 401 status is enough for the dashboard to show the key bar.
       ctx.Response.ContentLength64 = b.Length;
       ctx.Response.OutputStream.Write(b, 0, b.Length);
       ctx.Response.Close();
