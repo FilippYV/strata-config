@@ -140,6 +140,8 @@ test('dashboard remembers the remote key per browser origin and saves on Enter',
   assert.match(html, /localStorage\.setItem\("strata_key"/);
   assert.match(html, /onkeydown="if\(event\.key==='Enter'\)/);
   assert.match(html, /Ключ не подошёл/);
+  assert.match(html, /id="keyLabel"/);
+  assert.doesNotMatch(html, /bar\.querySelector\("span"\)/);
 });
 
 test('dashboard.html uses the shared view-model instead of pasting the log line', () => {

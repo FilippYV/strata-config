@@ -41,6 +41,7 @@ internal static class ManagerStateTests
     Run("catalog uses one snapshot for every model", CatalogOneSnapshot);
     Run("status tick keeps pids while the engine is alive", StatusTickKeepsPids);
     Run("stop reports a still-running engine instead of raw JSON", StopStillRunning);
+    Run("LogLine survives concurrent writers", LogLineStress);
     Run("dashboard assets bypass remote auth, data paths do not", DashboardAssetsExempt);
     Run("canonical + context picks the right 256K/512K variant", CanonicalContextMatch);
     Run("probe treats a running unloaded engine as present", ProbeUnloadedEngine);
@@ -383,6 +384,23 @@ internal static class ManagerStateTests
     } finally {
       try { listener.Stop(); } catch { }
     }
+  }
+
+  private static void LogLineStress()
+  {
+    Manager m = NewManager();
+    Thread[] threads = new Thread[10];
+    for (int i = 0; i < threads.Length; i++) {
+      int id = i;
+      threads[i] = new Thread(delegate() {
+        for (int j = 0; j < 100; j++) m.LogLine("stress " + id + " " + j);
+      });
+      threads[i].Start();
+    }
+    foreach (Thread t in threads) t.Join(5000);
+    Assert(File.Exists(m.Cfg.LogFile), "log file was not created");
+    int lines = File.ReadAllLines(m.Cfg.LogFile).Length;
+    Assert(lines >= 1000, "concurrent LogLine lost lines: " + lines);
   }
 
   private static void ParseLaunchResultTest()

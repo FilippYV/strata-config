@@ -98,7 +98,12 @@ test('manager loads and unloads a fake model without the status tick aborting it
     mgr = spawn(path.join(dir, 'manager.exe'),
       ['--no-ui', '--instance', 'it-' + path.basename(dir),
        '--port', String(publicPort), '--engine-port', String(enginePort)],
-      { cwd: dir, stdio: 'ignore', windowsHide: true });
+      {
+        cwd: dir,
+        stdio: 'ignore',
+        windowsHide: true,
+        env: Object.assign({}, process.env, { FAKE_STRATA_CALLS: path.join(dir, 'calls.jsonl') })
+      });
 
     const base = 'http://127.0.0.1:' + publicPort;
     const idle = await waitState(base, (s) => s.ok === true, 15000, 'manager start');
@@ -126,6 +131,7 @@ test('manager loads and unloads a fake model without the status tick aborting it
       'status tick must not abort a load that is still in progress');
 
     await fetchJson(base + '/manager/stop');
+    await fetchJson(base + '/manager/stop');
 
     const unloading = await waitState(base, (s) => s.phase === 'unloading', 5000, 'unloading phase');
     assert.equal(unloading.phase_preset, 'fake');
@@ -138,6 +144,12 @@ test('manager loads and unloads a fake model without the status tick aborting it
     const stopped = await waitState(base,
       (s) => s.loaded_preset === '' && s.phase === '' && !s.stop_pending, 20000, 'stopped model');
     assert.equal(stopped.swap_running, false);
+
+    const calls = fs.readFileSync(path.join(dir, 'calls.jsonl'), 'utf8')
+      .trim().split(/\r?\n/).filter(Boolean).map((line) => JSON.parse(line));
+    const stopCalls = calls.filter((c) => c.argv.includes('--stop'));
+    assert.equal(stopCalls.length, 1,
+      'two /manager/stop calls must coalesce into one launch --stop, got ' + stopCalls.length);
   } finally {
     await killTree(mgr && mgr.pid);
     try {

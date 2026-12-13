@@ -145,7 +145,7 @@
     <span class="pill" id="idlePill">idle —</span>
     <span class="spacer"></span>
     <div class="keybar" id="keybar">
-      <span>Нужен ключ для удалённого доступа:</span>
+      <span id="keyLabel">Нужен ключ для удалённого доступа:</span>
       <input id="keyInput" type="password" placeholder="sk-strata-…" autocomplete="off"
              onkeydown="if(event.key==='Enter'){event.preventDefault();saveKey();}">
       <button class="btn small primary" onclick="saveKey()">Сохранить</button>
@@ -384,7 +384,7 @@ function showKey(show){
   if (show) {
     const input = document.getElementById("keyInput");
     if (!input.value && KEY) input.value = KEY;
-    bar.querySelector("span").textContent = KEY
+    document.getElementById("keyLabel").textContent = KEY
       ? "Ключ не подошёл, проверь и сохрани:"
       : "Нужен ключ для удалённого доступа:";
   }

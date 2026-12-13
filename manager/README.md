@@ -76,6 +76,8 @@ curl -X POST http://127.0.0.1:8080/manager/stop
 - Пути в `router.json` не раскрывают переменные окружения — пишите абсолютные.
 - `clock_args`/`clock_script` нужны только для фиксации частот Tesla P100;
   на обычной карте оставьте их пустыми.
+- Закрытие менеджера не останавливает движок (keep-warm): выгружайте модель через Stop
+  или `strata launch --stop`.
 - `manager.exe` привязан к своей папке: `router.json`, `dashboard.html` и
   `dashboard-view.js` должны лежать рядом с exe.
 - Тесты: `manager\test.bat` (Node + C# + интеграционный тест с фейковым `strata`,

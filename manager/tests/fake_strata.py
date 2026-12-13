@@ -8,6 +8,7 @@ that is the CLI lag that used to abort a real 90 s load through the status tick.
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 import time
@@ -60,6 +61,13 @@ def launch(argv):
 
 
 def main(argv):
+    calls = os.environ.get("FAKE_STRATA_CALLS")
+    if calls:
+        try:
+            with open(calls, "a", encoding="utf-8") as fh:
+                fh.write(json.dumps({"argv": argv, "time": time.time()}) + "\n")
+        except OSError:
+            pass
     if "launch" in argv and "--status" in argv:
         emit({"running": [], "presets": []})
         return 0

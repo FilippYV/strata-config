@@ -64,6 +64,8 @@ namespace StrataManager
     private string profileSlug = "";
     private string errLine = "";
     private readonly List<string> log = new List<string>();
+    // serializes appends/rotation of swaps.log; LogLine is called from many threads
+    private readonly object logFileGate = new object();
     private long lastActivity = DateTime.UtcNow.Ticks;
     // model requests currently being served (waiting for a swap, prefilling, streaming):
     // idle eviction must not stop the engine under them, and the idle countdown starts
@@ -543,8 +545,13 @@ namespace StrataManager
     public void StopEngine()
     {
       // report the stop from the moment the API accepted it: StopEngineLocked may
-      // wait behind a 90 s load before it can even call the CLI
-      lock (gate) { stopPending = true; Monitor.PulseAll(gate); }
+      // wait behind a 90 s load before it can even call the CLI. A second Stop
+      // while one is queued/running must not queue another CLI stop.
+      lock (gate) {
+        if (stopPending) return;
+        stopPending = true;
+        Monitor.PulseAll(gate);
+      }
       ThreadPool.QueueUserWorkItem(delegate(object o) {
         try { lock (swapGate) { StopEngineLocked(); } } catch { }
       });
@@ -941,14 +948,20 @@ namespace StrataManager
         log.Add(line);
         if (log.Count > 60) log.RemoveAt(0);
       }
-      try {
-        // the swap log is append-only: rotate it instead of growing forever
-        FileInfo fi = new FileInfo(Cfg.LogFile);
-        if (fi.Exists && fi.Length > 512 * 1024)
-          File.Move(Cfg.LogFile, Cfg.LogFile + ".1");
-        File.AppendAllText(Cfg.LogFile, DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + "  " + msg + "\n");
+      lock (logFileGate) {
+        try {
+          // the swap log is append-only: rotate it instead of growing forever.
+          // One lock covers the rotate + append pair: two threads racing here
+          // could move the file away under each other and lose the line.
+          FileInfo fi = new FileInfo(Cfg.LogFile);
+          if (fi.Exists && fi.Length > 512 * 1024) {
+            string bak = Cfg.LogFile + ".1";
+            if (File.Exists(bak)) File.Delete(bak);
+            File.Move(Cfg.LogFile, bak);
+          }
+          File.AppendAllText(Cfg.LogFile, DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + "  " + msg + "\n");
+        } catch { }
       }
-      catch { }
     }
 
     // ---- cards tab: add models, import .bat cards, custom launch -----------

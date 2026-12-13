@@ -378,6 +378,8 @@ namespace StrataManager
       byte[] b = Encoding.UTF8.GetBytes(json);
       ctx.Response.StatusCode = code;
       ctx.Response.ContentType = "application/json";
+      ctx.Response.Headers["Cache-Control"] = "no-store";
+      if (code == 401) ctx.Response.Headers["WWW-Authenticate"] = "Bearer";
       ctx.Response.ContentLength64 = b.Length;
       ctx.Response.OutputStream.Write(b, 0, b.Length);
       ctx.Response.Close();
