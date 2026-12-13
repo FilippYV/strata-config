@@ -106,6 +106,9 @@ namespace StrataManager
 
     public void Start()
     {
+      // retry the key after the constructor: another Strata process may have held
+      // the file for a moment; the auth check also reloads lazily as a last resort
+      Eng.ReloadKey();
       // forwarded SSE streams hold a pool thread for minutes; keep the pool wide
       // enough that timers and CLI reads never starve on it
       ThreadPool.SetMinThreads(40, 8);

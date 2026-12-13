@@ -37,16 +37,24 @@ namespace StrataManager
       // the shell and its view-model script are static and hold no data: a remote
       // browser loads them without the key, then enters the key for the API calls
       bool isDashboard = IsDashboardAsset(path);
-      try {
-        if (!isDashboard && !IPAddress.IsLoopback(ctx.Request.RemoteEndPoint.Address)) {
-          string key = Eng.ApiKey;
-          string auth = ctx.Request.Headers["Authorization"];
-          if (!string.IsNullOrEmpty(key) && auth != "Bearer " + key) {
-            WriteJson(ctx, 401, "{\"error\":{\"code\":\"unauthorized\",\"message\":\"Bearer key required for remote access\"}}");
-            return;
-          }
+      if (!isDashboard && !IPAddress.IsLoopback(ctx.Request.RemoteEndPoint.Address)) {
+        // fail closed: a key file that was temporarily unreadable at startup must
+        // not turn every remote data endpoint into an open one
+        string key = Eng.ApiKey;
+        if (string.IsNullOrEmpty(key)) {
+          Eng.ReloadKey();
+          key = Eng.ApiKey;
         }
-      } catch { }
+        if (string.IsNullOrEmpty(key)) {
+          WriteJson(ctx, 503, "{\"error\":{\"code\":\"key_unavailable\",\"message\":\"engine API key is not readable\"}}");
+          return;
+        }
+        string auth = ctx.Request.Headers["Authorization"];
+        if (auth != "Bearer " + key) {
+          WriteJson(ctx, 401, "{\"error\":{\"code\":\"unauthorized\",\"message\":\"Bearer key required for remote access\"}}");
+          return;
+        }
+      }
 
       if (path == "/v1/models" && ctx.Request.HttpMethod == "GET") { WriteJson(ctx, 200, CatalogJson()); return; }
       if (path.StartsWith("/manager/")) { HandleApi(ctx, path); return; }
