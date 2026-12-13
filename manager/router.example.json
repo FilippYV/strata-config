@@ -6,6 +6,7 @@
   "api_key_file": "C:\\strata-share\\api-key.txt",
   "work_dir": "C:\\strata-share",
   "swap_timeout_s": 180,
+  "forward_timeout_s": 900,
   "status_poll_ms": 2000,
   "metrics_poll_ms": 1000,
   "gpu_poll_ms": 5000,

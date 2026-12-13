@@ -36,6 +36,9 @@ namespace StrataManager
     public string ApiKeyFile = @"C:\strata\api-key.txt";
     public string WorkDir = @"C:\strata";
     public int SwapTimeoutSeconds = 120;
+    // forwarded model requests: a big-context prefill can take many minutes, so the
+    // proxy must not use a fixed 300 s timeout
+    public int ForwardTimeoutSeconds = 900;
     public int StatusPollMs = 2000;
     public int MetricsPollMs = 1000;
     public int GpuPollMs = 5000;
@@ -93,6 +96,7 @@ namespace StrataManager
       c.ApiKeyFile = Json.Str(d, "api_key_file", c.ApiKeyFile);
       c.WorkDir = Json.Str(d, "work_dir", c.WorkDir);
       c.SwapTimeoutSeconds = Json.Int(d, "swap_timeout_s", c.SwapTimeoutSeconds);
+      c.ForwardTimeoutSeconds = Json.Int(d, "forward_timeout_s", c.ForwardTimeoutSeconds);
       c.StatusPollMs = Json.Int(d, "status_poll_ms", c.StatusPollMs);
       c.MetricsPollMs = Json.Int(d, "metrics_poll_ms", c.MetricsPollMs);
       c.GpuPollMs = Json.Int(d, "gpu_poll_ms", c.GpuPollMs);
@@ -142,6 +146,7 @@ namespace StrataManager
       d["api_key_file"] = c.ApiKeyFile;
       d["work_dir"] = c.WorkDir;
       d["swap_timeout_s"] = c.SwapTimeoutSeconds;
+      d["forward_timeout_s"] = c.ForwardTimeoutSeconds;
       d["status_poll_ms"] = c.StatusPollMs;
       d["metrics_poll_ms"] = c.MetricsPollMs;
       d["gpu_poll_ms"] = c.GpuPollMs;

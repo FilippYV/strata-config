@@ -4,11 +4,14 @@ manager probes while a model is "loaded"."""
 from __future__ import annotations
 
 import json
+import os
 import sys
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 PORT = int(sys.argv[1])
 MODEL = "fake-model"
+DELAY_MS = int(os.environ.get("FAKE_ENGINE_DELAY_MS", "0"))
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -55,6 +58,8 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         length = int(self.headers.get("Content-Length") or 0)
         self.rfile.read(length)
+        if DELAY_MS > 0:
+            time.sleep(DELAY_MS / 1000.0)
         self._send({"ok": True})
 
 

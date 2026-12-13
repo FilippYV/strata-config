@@ -314,8 +314,12 @@ namespace StrataManager
       int port = RouterBound ? Cfg.EnginePort : Cfg.PublicPort;
       HttpWebRequest req = (HttpWebRequest)WebRequest.Create("http://127.0.0.1:" + port + ctx.Request.Url.PathAndQuery);
       req.Method = ctx.Request.HttpMethod;
-      req.Timeout = 300000;
-      req.ReadWriteTimeout = 300000;
+      // clamp to a sane range: 1 s .. 24 h; a 196K-token prefill can exceed 5 min.
+      // A low value like 1 s is useful for tests and deliberately allowed.
+      int timeoutSeconds = Math.Max(1, Math.Min(86400, Cfg.ForwardTimeoutSeconds));
+      int timeoutMs = timeoutSeconds * 1000;
+      req.Timeout = timeoutMs;
+      req.ReadWriteTimeout = timeoutMs;
       req.KeepAlive = true;
       req.UserAgent = ctx.Request.UserAgent;
       foreach (string h in ctx.Request.Headers.AllKeys) {
@@ -341,6 +345,11 @@ namespace StrataManager
       HttpWebResponse res;
       try { res = (HttpWebResponse)req.GetResponse(); }
       catch (WebException e) {
+        if (e.Status == WebExceptionStatus.Timeout) {
+          WriteJson(ctx, 504, "{\"error\":{\"code\":\"gateway_timeout\",\"message\":\"engine did not answer in " +
+            timeoutSeconds + " s\"}}");
+          return;
+        }
         res = e.Response as HttpWebResponse;
         if (res == null) { WriteJson(ctx, 502, "{\"error\":{\"code\":\"engine_unreachable\",\"message\":\"" + Escape(e.Message) + "\"}}"); return; }
       }

@@ -35,6 +35,8 @@ internal static class ManagerStateTests
     Run("WaitCurrent distinguishes loaded, timeout and superseded", WaitForOutcomes);
     Run("RequestModel installs the queue synchronously", RequestModelQueuesSynchronously);
     Run("WaitCanonical stops when superseded", WaitCanonicalStopsWhenSuperseded);
+    Run("RequestCustom yields to a newer request", RequestCustomYields);
+    Run("forward timeout config parses and saves", ForwardTimeoutConfig);
     Run("dashboard assets bypass remote auth, data paths do not", DashboardAssetsExempt);
     Run("canonical + context picks the right 256K/512K variant", CanonicalContextMatch);
     Run("probe treats a running unloaded engine as present", ProbeUnloadedEngine);
@@ -92,6 +94,7 @@ internal static class ManagerStateTests
     c.GroupsFile = Path.Combine(dir, "groups.json");
     c.LogFile = Path.Combine(dir, "swaps.log");
     c.WorkDir = dir;
+    c.StrataCmd = Path.Combine(dir, "no-such-strata.cmd"); // never spawn the real CLI
     c.IdleEnabled = false;
     c.SwapTimeoutSeconds = 2; // keep the waiter threads in tests short
     c.Models.Add(Spec("qwen4-ud-q8-512k", "qwen4-35b-a3b-ud-q8_k_xl"));
@@ -276,6 +279,28 @@ internal static class ManagerStateTests
     Assert(unknown == "qwen4-ud-q8-256k", "unknown context must fall back to the first variant");
   }
 
+  private static void ForwardTimeoutConfig()
+  {
+    string dir = NewTempDir();
+    Config c = new Config();
+    c.SourcePath = Path.Combine(dir, "router.json");
+    c.GroupsFile = Path.Combine(dir, "groups.json");
+    c.LogFile = Path.Combine(dir, "swaps.log");
+    c.WorkDir = dir;
+    c.ForwardTimeoutSeconds = 1200;
+    c.Models.Add(Spec("m", "canonical"));
+    Loader.SaveConfig(c);
+    Config loaded = Loader.LoadConfig(c.SourcePath);
+    Assert(loaded.ForwardTimeoutSeconds == 1200,
+      "saved forward_timeout_s did not round-trip: " + loaded.ForwardTimeoutSeconds);
+
+    File.WriteAllText(Path.Combine(dir, "old.json"),
+      "{\"models\":[{\"id\":\"m\",\"preset\":\"m\",\"canonical\":\"c\"}]}");
+    Config old = Loader.LoadConfig(Path.Combine(dir, "old.json"));
+    Assert(old.ForwardTimeoutSeconds == 900,
+      "missing forward_timeout_s must default to 900, got " + old.ForwardTimeoutSeconds);
+  }
+
   // /v1/models can be empty while /health says loaded:false. Probe must return a
   // non-null result, otherwise the worker thinks there is no engine and lets
   // launch --restart reuse a stuck process forever.
@@ -367,6 +392,37 @@ internal static class ManagerStateTests
     m.RequestModel("1080ti-gyro-s-k8v4-256k");
     Assert(Convert.ToString(Get(m, "wanted")) == "1080ti-gyro-s-k8v4-256k",
       "second request did not win synchronously: " + Convert.ToString(Get(m, "wanted")));
+    m.CancelRequest();
+  }
+
+  // regression: RequestCustom used to claim active/phase inside its thread before
+  // taking swapGate. A newer request could then be ignored, and the custom thread
+  // still ran Eng.Start. Hold swapGate, supersede the card, then release it.
+  private static void RequestCustomYields()
+  {
+    Manager m = NewManager();
+    LaunchSpec c = new LaunchSpec();
+    c.Preset = "custom-test";
+    c.Model = "Gyro-M";
+    c.Context = "256k";
+    object swapGate = Get(m, "swapGate");
+    Monitor.Enter(swapGate);
+    try {
+      m.RequestCustom(c);
+      Assert(Convert.ToString(Get(m, "wanted")) == "custom-test",
+        "custom card was not queued synchronously");
+      m.RequestModel("qwen4-ud-q8-512k");
+      Assert(Convert.ToString(Get(m, "wanted")) == "qwen4-ud-q8-512k",
+        "newer request did not win");
+      Assert(Get(m, "active") == null, "custom card claimed active before swapGate");
+      Assert(m.Phase == "", "custom card claimed phase before swapGate");
+    } finally {
+      Monitor.Exit(swapGate);
+    }
+    Thread.Sleep(400);
+    Assert(Convert.ToString(Get(m, "wanted")) == "qwen4-ud-q8-512k",
+      "custom card stole the queue after release");
+    Assert(m.Phase == "", "custom card left a stale phase");
     m.CancelRequest();
   }
 

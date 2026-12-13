@@ -873,6 +873,7 @@ namespace StrataManager
         Cfg.ApiKeyFile = nc.ApiKeyFile;
         Cfg.WorkDir = nc.WorkDir;
         Cfg.SwapTimeoutSeconds = nc.SwapTimeoutSeconds;
+        Cfg.ForwardTimeoutSeconds = nc.ForwardTimeoutSeconds;
         Cfg.IdleEnabled = nc.IdleEnabled;
         Cfg.IdleMinutes = nc.IdleMinutes;
         Cfg.WarmupOnLoad = nc.WarmupOnLoad;
@@ -1123,23 +1124,31 @@ namespace StrataManager
       // a card without --save-preset starts an engine nothing can switch back to by
       // name, so its preset must not be advertised as a loaded model
       bool savedPreset = c.Preset.Length > 0;
+      // hand the queue to this card synchronously, exactly like RequestModel: a
+      // newer model request must win even if this thread has not run yet
+      long seq;
+      lock (gate) {
+        wanted = spec.Preset;
+        requestSeq++;
+        seq = requestSeq;
+        Monitor.PulseAll(gate);
+      }
       Thread t = new Thread(delegate() {
-        long seq;
-        lock (gate) {
-          // a queued model request would race this card on the same swapGate and then
-          // load its own preset over it, so hand the queue to this launch instead
-          wanted = spec.Preset;
-          active = spec.Preset;
-          BeginPhaseLocked("loading", spec.Preset);
-          requestSeq++;
-          seq = requestSeq;
-          Monitor.PulseAll(gate);
-        }
         // serialize with the worker swap loop and idle eviction: no parallel
         // stop/start of the engine
         lock (swapGate) {
+          lock (gate) {
+            if (stopping) return;
+            // a newer request owns the queue: leave active/phase alone so the
+            // worker can serve that request instead
+            if (wanted != spec.Preset || requestSeq != seq) return;
+            active = spec.Preset;
+            BeginPhaseLocked("loading", spec.Preset);
+          }
           ProbeResult p = ProbeNow();
-          if (p != null && p.Loaded && p.Id != spec.Canonical) {
+          // any live engine (including a running but unloaded one) must be stopped
+          // before a custom launch: launch --restart would otherwise reuse it
+          if (p != null) {
             OpResult s = Eng.Stop();
             LogLine("stop before custom launch: " + (s.Ok ? "ok" : "fail") + " " + s.Seconds + "s");
           }

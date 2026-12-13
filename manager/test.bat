@@ -30,4 +30,6 @@ echo [3/3] integration: load and unload a fake model
 if errorlevel 1 exit /b 1
 set STRATA_MANAGER_EXE=%~dp0tests\manager-under-test.exe
 node --test "%~dp0tests\integration.test.js"
+if errorlevel 1 exit /b 1
+node --test "%~dp0tests\timeout.test.js"
 exit /b %errorlevel%
