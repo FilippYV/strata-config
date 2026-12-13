@@ -30,6 +30,13 @@ manager/*.bak-*
 manager/profiles/
 manager/bind.log
 
+# manager tests: compiled helpers and run artifacts
+manager/tests/*.exe
+manager/tests/*.pdb
+manager/tests/*.pid
+manager/tests/__pycache__/
+manager/tests/tmp/
+
 # editor / OS
 .vs/
 .vscode/

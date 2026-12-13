@@ -12,7 +12,12 @@ namespace StrataManager
     [STAThread]
     static int Main()
     {
-        using (Mutex mu = new Mutex(false, "StrataModelManager.SingleInstance")) {
+        // --instance <name> is for a second headless/dev instance on other ports
+        // (tests, self-check while the desktop manager is open): the default
+        // single-instance lock stays exactly as before
+        string instance = ArgValue("--instance");
+        using (Mutex mu = new Mutex(false, "StrataModelManager.SingleInstance" +
+            (instance.Length > 0 ? "." + instance : ""))) {
           bool owns;
           try { owns = mu.WaitOne(0); }
           catch (AbandonedMutexException) {
@@ -92,6 +97,14 @@ namespace StrataManager
       foreach (string e in errs) Console.Error.WriteLine("[!] " + e);
       Console.WriteLine(errs.Count == 0 ? "self-check ok" : "self-check: " + errs.Count + " problem(s)");
       return errs.Count == 0 ? 0 : 1;
+    }
+
+    private static string ArgValue(string name)
+    {
+      string[] argv = Environment.GetCommandLineArgs();
+      for (int i = 1; i + 1 < argv.Length; i++)
+        if (argv[i] == name) return argv[i + 1];
+      return "";
     }
 
     private static string AppDir()

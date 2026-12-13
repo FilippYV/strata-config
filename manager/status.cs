@@ -114,18 +114,7 @@ namespace StrataManager
         if (ProbeNow() == null) {
           // the engine vanished (crash/kill): whatever was warm is gone with it
           ClearWarm();
-          lock (gate) {
-            loadedDone = null;
-            loadedCanonical = null;
-            loadedCtx = 0;
-            loadedImage = false;
-            customLoaded = false;   // nothing is running: the custom card is gone too
-            wanted = null;          // a queued request would load an engine nobody asked for
-            active = null;          // an in-flight transition must see this and abort
-            forceStop = false;      // otherwise its next run stops the engine by itself
-            errLine = "";
-            Monitor.PulseAll(gate);
-          }
+          NoteEngineGone();
         }
         return;
       }
@@ -216,6 +205,33 @@ namespace StrataManager
     {
       Dictionary<string, object> hw = Json.Dict(Json.Get(metrics, "hardware"));
       return hw != null ? Json.Num(hw, "cpu", 0) : 0;
+    }
+
+    // The status CLI reports what it last wrote, not what the worker is doing right
+    // now: right after a launch it still says "nothing running" while the engine is
+    // being started. Clearing `wanted`/`active` here aborted that request after ~8 s
+    // (the old "switch did not finish" right after startup) and made a 90 s load look
+    // like a dead swap. Only a transition that is really idle may drop the loaded
+    // model; `wanted`/`active` belong to the worker and the stop path.
+    internal void NoteEngineGone()
+    {
+      lock (gate) {
+        if (phase.Length > 0 || active != null || stopPending) return;
+        string was = loadedDone;
+        loadedDone = null;
+        loadedCanonical = null;
+        loadedCtx = 0;
+        loadedImage = false;
+        customLoaded = false;
+        // drop a request for the model that just vanished (otherwise the worker
+        // would reload it in a loop); a request for another model — or a request
+        // queued before the first start — stays queued
+        if (wanted != null && was != null && wanted == was) wanted = null;
+        active = null;
+        forceStop = false;      // otherwise the next worker run stops the engine by itself
+        errLine = "";
+        Monitor.PulseAll(gate);
+      }
     }
   }
 }

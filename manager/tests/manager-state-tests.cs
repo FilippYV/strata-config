@@ -1,0 +1,253 @@
+// State-machine regression tests for the Strata manager.
+//
+// Compiled together with the production sources (no WinForms entry point):
+//   csc /target:exe /out:tests\manager-state-tests.exe ... tests\manager-state-tests.cs
+//
+// The tests cover the bug behind "Свап не идёт · switch did not finish": the
+// status poll used to clear a queued/loading request when `launch --status`
+// lagged behind the worker, and the API/UI had no way to tell a load from an
+// unload. Reflection is used only for the private state fields, so production
+// code keeps its narrow surface.
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Reflection;
+using System.Threading;
+using StrataManager;
+
+internal static class ManagerStateTests
+{
+  private static int passed;
+  private static int failed;
+  private static readonly List<string> tempDirs = new List<string>();
+
+  private static int Main()
+  {
+    Run("queued request survives an engine-gone status tick", QueuedRequestSurvives);
+    Run("loading transition survives an engine-gone status tick", LoadingSurvives);
+    Run("loaded engine crash clears the loaded model", LoadedCrashClears);
+    Run("crash keeps a queued switch to another model", CrashKeepsQueuedSwitch);
+    Run("unloading transition survives an engine-gone status tick", UnloadingSurvives);
+    Run("state JSON reports loading/unloading with seconds", StateJsonReportsPhase);
+    Run("WaitFor distinguishes loaded, timeout and superseded", WaitForOutcomes);
+
+    Console.WriteLine();
+    Console.WriteLine(passed + " passed, " + failed + " failed");
+    foreach (string dir in tempDirs) { try { Directory.Delete(dir, true); } catch { } }
+    return failed == 0 ? 0 : 1;
+  }
+
+  private static void Run(string name, Action test)
+  {
+    try {
+      test();
+      passed++;
+      Console.WriteLine("ok   " + name);
+    } catch (Exception e) {
+      failed++;
+      Console.WriteLine("FAIL " + name);
+      Console.WriteLine("     " + e);
+    }
+  }
+
+  private static void Assert(bool ok, string message)
+  {
+    if (!ok) throw new Exception(message);
+  }
+
+  // Some machines block executables outside the manager folder from writing to
+  // %TEMP% (AppLocker/Defender policy): fall back to a folder next to the test.
+  private static string NewTempDir()
+  {
+    Exception last = null;
+    string[] roots = new string[] {
+      Path.GetTempPath(),
+      Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "tmp")
+    };
+    foreach (string root in roots) {
+      try {
+        string dir = Path.Combine(root, "strata-manager-tests-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        tempDirs.Add(dir);
+        return dir;
+      } catch (Exception e) { last = e; }
+    }
+    throw new Exception("cannot create a test directory", last);
+  }
+
+  private static Manager NewManager()
+  {
+    string dir = NewTempDir();
+    Config c = new Config();
+    c.ManagerDir = dir;
+    c.SourcePath = Path.Combine(dir, "router.json");
+    c.GroupsFile = Path.Combine(dir, "groups.json");
+    c.LogFile = Path.Combine(dir, "swaps.log");
+    c.WorkDir = dir;
+    c.IdleEnabled = false;
+    c.Models.Add(Spec("qwen4-ud-q8-512k", "qwen4-35b-a3b-ud-q8_k_xl"));
+    c.Models.Add(Spec("1080ti-gyro-s-k8v4-256k", "qwen3.8-flash-next-gyro-gyro-s"));
+    return new Manager(c);
+  }
+
+  private static Spec Spec(string preset, string canonical)
+  {
+    Spec s = new Spec();
+    s.Id = preset;
+    s.Preset = preset;
+    s.Canonical = canonical;
+    s.Name = preset;
+    s.Context = 524288;
+    return s;
+  }
+
+  private static FieldInfo Field(string name)
+  {
+    FieldInfo f = typeof(Manager).GetField(name, BindingFlags.NonPublic | BindingFlags.Instance);
+    if (f == null) throw new Exception("missing field " + name);
+    return f;
+  }
+
+  private static object Get(Manager m, string name) { return Field(name).GetValue(m); }
+  private static void Set(Manager m, string name, object value) { Field(name).SetValue(m, value); }
+
+  private static void BeginPhase(Manager m, string kind, string preset)
+  {
+    MethodInfo mi = typeof(Manager).GetMethod("BeginPhaseLocked", BindingFlags.NonPublic | BindingFlags.Instance);
+    if (mi == null) throw new Exception("missing BeginPhaseLocked");
+    mi.Invoke(m, new object[] { kind, preset });
+  }
+
+  private static object Call(Manager m, string name, params object[] args)
+  {
+    MethodInfo mi = typeof(Manager).GetMethod(name, BindingFlags.NonPublic | BindingFlags.Instance);
+    if (mi == null) throw new Exception("missing method " + name);
+    return mi.Invoke(m, args);
+  }
+
+  private static string WaitOutcome(Manager m, string preset, int timeoutMs)
+  {
+    return Call(m, "WaitFor", preset, timeoutMs).ToString();
+  }
+
+  // regression: at startup `launch --status` still says "nothing running" while the
+  // request is queued. That cleared `wanted` and the request logged
+  // "switch did not finish for ..." after ~8 s, without the worker starting anything.
+  private static void QueuedRequestSurvives()
+  {
+    Manager m = NewManager();
+    Set(m, "wanted", "qwen4-ud-q8-512k");
+    Set(m, "loadedDone", null);
+    Set(m, "active", null);
+
+    m.NoteEngineGone();
+
+    Assert(Convert.ToString(Get(m, "wanted")) == "qwen4-ud-q8-512k",
+      "queued request was dropped by the status tick");
+    Assert(m.Phase == "", "idle status tick must not invent a transition");
+  }
+
+  private static void LoadingSurvives()
+  {
+    Manager m = NewManager();
+    Set(m, "wanted", "qwen4-ud-q8-512k");
+    Set(m, "active", "qwen4-ud-q8-512k");
+    BeginPhase(m, "loading", "qwen4-ud-q8-512k");
+
+    m.NoteEngineGone();
+
+    Assert(Convert.ToString(Get(m, "wanted")) == "qwen4-ud-q8-512k",
+      "loading request was dropped by the status tick");
+    Assert(Convert.ToString(Get(m, "active")) == "qwen4-ud-q8-512k",
+      "worker transition was dropped by the status tick");
+    Assert(m.Phase == "loading", "loading phase was cleared by the status tick");
+  }
+
+  private static void LoadedCrashClears()
+  {
+    Manager m = NewManager();
+    Set(m, "wanted", "qwen4-ud-q8-512k");
+    Set(m, "loadedDone", "qwen4-ud-q8-512k");
+
+    m.NoteEngineGone();
+
+    Assert(Get(m, "loadedDone") == null, "crashed model is still reported loaded");
+    Assert(Get(m, "wanted") == null, "stale request for the crashed model would reload it in a loop");
+  }
+
+  private static void CrashKeepsQueuedSwitch()
+  {
+    Manager m = NewManager();
+    Set(m, "wanted", "1080ti-gyro-s-k8v4-256k");
+    Set(m, "loadedDone", "qwen4-ud-q8-512k");
+
+    m.NoteEngineGone();
+
+    Assert(Get(m, "loadedDone") == null, "crashed model is still reported loaded");
+    Assert(Convert.ToString(Get(m, "wanted")) == "1080ti-gyro-s-k8v4-256k",
+      "a queued switch to another model must stay queued");
+  }
+
+  private static void UnloadingSurvives()
+  {
+    Manager m = NewManager();
+    Set(m, "loadedDone", "qwen4-ud-q8-512k");
+    Set(m, "stopPending", true);
+    BeginPhase(m, "unloading", "qwen4-ud-q8-512k");
+
+    m.NoteEngineGone();
+
+    Assert(m.Phase == "unloading", "unloading phase was cleared by the status tick");
+    Assert(Convert.ToString(Get(m, "loadedDone")) == "qwen4-ud-q8-512k",
+      "the stop path must own the final state clear");
+  }
+
+  private static void StateJsonReportsPhase()
+  {
+    Manager m = NewManager();
+    BeginPhase(m, "loading", "qwen4-ud-q8-512k");
+    string json = Convert.ToString(Call(m, "StateJson"));
+    Dictionary<string, object> d = Json.Parse(json);
+    Assert(d != null, "StateJson is not valid JSON");
+    Assert(Json.Str(d, "phase", "") == "loading", "phase is not reported");
+    Assert(Json.Str(d, "phase_preset", "") == "qwen4-ud-q8-512k", "phase_preset is not reported");
+    Assert(Json.Bool(d, "swap_running", false), "swap_running must be true while loading");
+    Assert(Json.Bool(d, "stop_pending", true) == false, "stop_pending must be false");
+    Assert(Json.Str(d, "active", "") == "qwen4-ud-q8-512k", "active must name the loading preset");
+    Assert(Json.Int(d, "phase_seconds", -1) >= 0, "phase_seconds is missing");
+
+    BeginPhase(m, "unloading", "qwen4-ud-q8-512k");
+    Set(m, "stopPending", true);
+    d = Json.Parse(Convert.ToString(Call(m, "StateJson")));
+    Assert(Json.Str(d, "phase", "") == "unloading", "unloading phase is not reported");
+    Assert(Json.Bool(d, "swap_running", false), "swap_running must be true while unloading");
+    Assert(Json.Bool(d, "stop_pending", false), "stop_pending is not reported");
+    Assert(Json.Str(d, "active", "x") == "", "active is a loading-only field");
+  }
+
+  private static void WaitForOutcomes()
+  {
+    Manager m = NewManager();
+    Set(m, "loadedDone", "qwen4-ud-q8-512k");
+    Assert(WaitOutcome(m, "qwen4-ud-q8-512k", 100) == "Loaded", "an already loaded preset must report Loaded");
+
+    Set(m, "loadedDone", null);
+    Set(m, "wanted", null);
+    Assert(WaitOutcome(m, "qwen4-ud-q8-512k", 120) == "Timeout", "a real timeout must report Timeout");
+
+    object gate = Get(m, "gate");
+    Set(m, "wanted", null);
+    Thread publisher = new Thread(delegate() {
+      Thread.Sleep(40);
+      lock (gate) {
+        Set(m, "wanted", "1080ti-gyro-s-k8v4-256k");
+        Monitor.PulseAll(gate);
+      }
+    });
+    publisher.IsBackground = true;
+    publisher.Start();
+    string outcome = WaitOutcome(m, "qwen4-ud-q8-512k", 5000);
+    publisher.Join(2000);
+    Assert(outcome == "Superseded", "a newer request must report Superseded, got " + outcome);
+  }
+}

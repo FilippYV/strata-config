@@ -30,6 +30,14 @@ namespace StrataManager
     // finishes an orphan load and re-arms the stale state (see StopEngineLocked)
     private string active;
     private string wanted;
+    // engine transition shown by the UI: "" (idle), "loading" or "unloading".
+    // `active` stays the worker's loading preset; the stop path keeps its own preset
+    // because loadedDone is only cleared when the CLI has actually stopped the engine.
+    private string phase = "";
+    private string phasePreset = "";
+    private int phaseStarted;
+    // a stop accepted by the API but still queued behind the worker transition
+    private bool stopPending;
     private string loadedDone;
     private string loadedCanonical;
     private int loadedCtx;
@@ -227,7 +235,8 @@ namespace StrataManager
         if (p != null && p.Loaded && p.Id == spec.Canonical) return true;
         int rem = timeoutMs - unchecked(Environment.TickCount - start);
         if (rem <= 0) return false;
-        if (!WaitFor(spec.Preset, Math.Min(rem, 2000)) && Wanted() != spec.Preset) Thread.Sleep(400);
+        if (WaitFor(spec.Preset, Math.Min(rem, 2000)) != WaitOutcome.Loaded &&
+            Wanted() != spec.Preset) Thread.Sleep(400);
       }
     }
 
@@ -249,6 +258,10 @@ namespace StrataManager
         s.LoadedImage = loadedImage;
         s.CustomLoaded = customLoaded;
         s.ErrLine = errLine;
+        s.Phase = phase;
+        s.PhasePreset = phasePreset;
+        s.PhaseSeconds = phase.Length > 0 ? ElapsedSecondsLocked() : 0;
+        s.StopPending = stopPending;
         return s;
       }
     }
@@ -262,9 +275,38 @@ namespace StrataManager
       public bool LoadedImage;
       public bool CustomLoaded;
       public string ErrLine = "";
+      public string Phase = "";
+      public string PhasePreset = "";
+      public int PhaseSeconds;
+      public bool StopPending;
     }
 
-    private bool WaitFor(string preset, int timeoutMs)
+    // caller must hold `gate`
+    private void BeginPhaseLocked(string kind, string preset)
+    {
+      phase = kind ?? "";
+      phasePreset = preset ?? "";
+      phaseStarted = Environment.TickCount;
+    }
+
+    // caller must hold `gate`
+    private void EndPhaseLocked()
+    {
+      phase = "";
+      phasePreset = "";
+      phaseStarted = 0;
+    }
+
+    // wrap-safe elapsed arithmetic: TickCount flips sign after ~24.9 days
+    private int ElapsedSecondsLocked()
+    {
+      int s = unchecked(Environment.TickCount - phaseStarted) / 1000;
+      return s < 0 ? 0 : s;
+    }
+
+    private enum WaitOutcome { Loaded, Timeout, Superseded }
+
+    private WaitOutcome WaitFor(string preset, int timeoutMs)
     {
       lock (gate) {
         wanted = preset;
@@ -273,10 +315,12 @@ namespace StrataManager
         int start = Environment.TickCount; // wrap-safe elapsed arithmetic
         while (true) {
           // a custom card under a different preset does not count as this model loaded
-          if (loadedDone == preset && !customLoaded) return true;
-          if (wanted != preset && loadedDone != preset) return false;
+          if (loadedDone == preset && !customLoaded) return WaitOutcome.Loaded;
+          // another request (or a stop) replaced the queue: this wait is no longer
+          // responsible for the engine, so it must not report a swap failure
+          if (wanted != preset) return WaitOutcome.Superseded;
           int rem = timeoutMs - unchecked(Environment.TickCount - start);
-          if (rem <= 0) return false;
+          if (rem <= 0) return WaitOutcome.Timeout;
           Monitor.Wait(gate, rem);
         }
       }
@@ -303,12 +347,15 @@ namespace StrataManager
           if (stopping) return;
           // claim the transition: a stop that arrives while we load below checks
           // this field instead of clearing `wanted` out from under us
-          if (target != null && target != loadedDone) active = target;
+          if (target != null && target != loadedDone) {
+            active = target;
+            BeginPhaseLocked("loading", target);
+          }
         }
         if (target == null) { Thread.Sleep(300); continue; }
         Spec spec = FindByPreset(target);
         if (spec == null) {
-          lock (gate) { wanted = null; active = null; Monitor.PulseAll(gate); }
+          lock (gate) { wanted = null; active = null; EndPhaseLocked(); Monitor.PulseAll(gate); }
           Thread.Sleep(300);
           continue;
         }
@@ -320,33 +367,36 @@ namespace StrataManager
           // it — acting on the stale `target` would resurrect a stopped engine
           lock (gate) {
             if (stopping) return;
-            if (wanted == null) { active = null; Monitor.PulseAll(gate); continue; }
+            if (wanted == null) { active = null; EndPhaseLocked(); Monitor.PulseAll(gate); continue; }
             if (wanted != target) {
               target = wanted;
-              if (target == loadedDone) { active = null; Monitor.PulseAll(gate); continue; }
+              if (target == loadedDone) { active = null; EndPhaseLocked(); Monitor.PulseAll(gate); continue; }
               active = target;
+              // a newer request replaced the queued one: its clock starts now
+              BeginPhaseLocked("loading", target);
             }
           }
           spec = FindByPreset(target);
           if (spec == null) {
-            lock (gate) { wanted = null; active = null; Monitor.PulseAll(gate); }
+            lock (gate) { wanted = null; active = null; EndPhaseLocked(); Monitor.PulseAll(gate); }
             Thread.Sleep(300);
             continue;
           }
           bool force;
           lock (gate) {
-            if (Cancelled(target)) { active = null; Monitor.PulseAll(gate); continue; }
+            if (Cancelled(target)) { active = null; EndPhaseLocked(); Monitor.PulseAll(gate); continue; }
             force = forceStop; forceStop = false;
           }
           ProbeResult p = ProbeNow();
           if (p != null && p.Loaded && !force && p.Id == spec.Canonical) {
             lock (gate) {
-              if (Cancelled(target)) { active = null; Monitor.PulseAll(gate); continue; }
+              if (Cancelled(target)) { active = null; EndPhaseLocked(); Monitor.PulseAll(gate); continue; }
               loadedDone = target;
               loadedCanonical = p.Id;
               loadedCtx = p.Context;
               loadedImage = p.Image;
               active = null;
+              EndPhaseLocked();
               customLoaded = false;   // a real model is now accounted for by its preset
               Monitor.PulseAll(gate);
             }
@@ -360,7 +410,7 @@ namespace StrataManager
           // rather than starting a model nobody waits for anymore
           if (Cancelled(target)) {
             LogLine("switch " + target + " cancelled before start");
-            lock (gate) { active = null; wanted = null; Monitor.PulseAll(gate); }
+            lock (gate) { active = null; wanted = null; EndPhaseLocked(); Monitor.PulseAll(gate); }
             continue;
           }
           // a fresh engine is cold: the first request after this start warms it up
@@ -378,6 +428,7 @@ namespace StrataManager
               active = null; wanted = null;
               loadedDone = null; loadedCanonical = null; loadedCtx = 0; loadedImage = false;
               customLoaded = false;
+              EndPhaseLocked();
               Monitor.PulseAll(gate);
               continue;
             }
@@ -387,6 +438,7 @@ namespace StrataManager
             loadedCtx = q != null ? q.Context : 0;
             loadedImage = q != null && q.Image;
             active = null;
+            EndPhaseLocked();
             customLoaded = false;
             Monitor.PulseAll(gate);
           }
@@ -416,6 +468,9 @@ namespace StrataManager
         if (wanted == null && active == null) return false;
         wanted = null;
         forceStop = false;
+        // a queued request that has not been claimed has no transition to finish;
+        // a claimed one keeps "loading" until the worker discards its result
+        if (active == null && phase == "loading") EndPhaseLocked();
         Monitor.PulseAll(gate);
         return true;
       }
@@ -428,8 +483,19 @@ namespace StrataManager
       selectedId = id;
       if (force) lock (gate) { forceStop = true; }
       Thread t = new Thread(delegate() {
-        if (WaitFor(s.Preset, Cfg.SwapTimeoutSeconds * 1000)) LogLine("loaded " + s.Preset);
-        else LogLine("switch did not finish for " + s.Preset);
+        int start = Environment.TickCount;
+        WaitOutcome o = WaitFor(s.Preset, Cfg.SwapTimeoutSeconds * 1000);
+        int secs = unchecked(Environment.TickCount - start) / 1000;
+        if (o == WaitOutcome.Loaded) LogLine("loaded " + s.Preset);
+        else if (o == WaitOutcome.Timeout)
+          LogLine("switch did not finish for " + s.Preset + " after " + secs + "s");
+        else {
+          // last-request-wins: the queued request was replaced, not failed
+          string now = Wanted();
+          LogLine(now == null
+            ? "switch to " + s.Preset + " cancelled"
+            : "switch to " + s.Preset + " superseded by " + now);
+        }
       });
       t.IsBackground = true;
       t.Start();
@@ -441,6 +507,9 @@ namespace StrataManager
     // after any in-flight worker/custom transition instead of racing it
     public void StopEngine()
     {
+      // report the stop from the moment the API accepted it: StopEngineLocked may
+      // wait behind a 90 s load before it can even call the CLI
+      lock (gate) { stopPending = true; Monitor.PulseAll(gate); }
       ThreadPool.QueueUserWorkItem(delegate(object o) {
         try { lock (swapGate) { StopEngineLocked(); } } catch { }
       });
@@ -450,6 +519,15 @@ namespace StrataManager
     private void StopEngineLocked()
     {
       ClearWarm();
+      string unloadPreset;
+      lock (gate) {
+        // capture the model before the CLI clears the engine: the unloading strip
+        // must keep naming what is being stopped, not show an empty "stopping …"
+        unloadPreset = loadedDone ?? active ?? wanted ?? "";
+        BeginPhaseLocked("unloading", unloadPreset);
+        stopPending = true;
+        Monitor.PulseAll(gate);
+      }
       OpResult r = Eng.Stop();
       LogLine("stop: " + (r.Ok ? "ok" : "fail") + " " + r.Seconds + "s");
       lock (gate) {
@@ -461,6 +539,8 @@ namespace StrataManager
         wanted = null;
         active = null;          // we hold swapGate: no transition can run in parallel anymore
         forceStop = false;
+        EndPhaseLocked();
+        stopPending = false;
         errLine = "";
         Monitor.PulseAll(gate);
       }
@@ -637,10 +717,16 @@ namespace StrataManager
     // true when the engine serves an unsaved custom card (its preset is not a model)
     public bool CustomActive { get { return Snapshot().CustomLoaded; } }
 
-    public bool SwapRunning { get { lock (gate) return active != null; } }
+    // any engine transition: loading, unloading, or a stop waiting for the load to end
+    public bool SwapRunning { get { lock (gate) return phase.Length > 0 || stopPending; } }
     // model requests being served right now: >0 keeps idle eviction away
     public int InFlight { get { lock (gate) return inFlight; } }
-    public string ActivePreset { get { lock (gate) return active ?? ""; } }
+    // the loading preset (kept for older clients); the direction is in Phase
+    public string ActivePreset { get { lock (gate) return phase == "loading" ? phasePreset : (active ?? ""); } }
+    public string Phase { get { lock (gate) return phase; } }
+    public string PhasePreset { get { lock (gate) return phasePreset; } }
+    public int PhaseSeconds { get { lock (gate) return phase.Length > 0 ? ElapsedSecondsLocked() : 0; } }
+    public bool StopPending { get { lock (gate) return stopPending; } }
 
     public string SelectedId { get { return selectedId; } set { selectedId = value; } }
     // state getters read the snapshot copy, never the raw fields: they are called from
@@ -1009,6 +1095,7 @@ namespace StrataManager
           // load its own preset over it, so hand the queue to this launch instead
           wanted = spec.Preset;
           active = spec.Preset;
+          BeginPhaseLocked("loading", spec.Preset);
           requestSeq++;
           seq = requestSeq;
           Monitor.PulseAll(gate);
@@ -1023,7 +1110,7 @@ namespace StrataManager
           }
           if (Cancelled(spec.Preset)) {
             LogLine("custom launch " + spec.Preset + " cancelled before start");
-            lock (gate) { active = null; Monitor.PulseAll(gate); }
+            lock (gate) { active = null; EndPhaseLocked(); Monitor.PulseAll(gate); }
             return;
           }
           // a fresh engine is cold: the first request after this start warms it up
@@ -1034,7 +1121,7 @@ namespace StrataManager
           lock (gate) { errLine = r.Ok ? "" : r.Message; }
           if (Cancelled(spec.Preset)) {
             LogLine("custom launch " + spec.Preset + " cancelled after start");
-            lock (gate) { active = null; wanted = null; Monitor.PulseAll(gate); }
+            lock (gate) { active = null; wanted = null; EndPhaseLocked(); Monitor.PulseAll(gate); }
             return;
           }
           ProbeResult q = ProbeNow();
@@ -1048,6 +1135,7 @@ namespace StrataManager
             loadedImage = q != null && q.Image;
             customLoaded = r.Ok && !savedPreset;
             active = null;
+            EndPhaseLocked();
             Monitor.PulseAll(gate);
           }
         }

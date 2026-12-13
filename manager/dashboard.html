@@ -78,6 +78,8 @@
   .model:hover{border-color:#3a3a4c}
   .model.sel{border-color:var(--blue);box-shadow:0 0 0 1px var(--blue) inset}
   .model.loaded{border-color:#2e7a4d;background:linear-gradient(180deg,#1e3327,#1b1b24);box-shadow:0 0 0 1px #2e7a4d inset}
+  .model.loading{border-color:#7a652e;box-shadow:0 0 0 1px #7a652e inset}
+  .model.unloading{border-color:#7a652e;opacity:.9;box-shadow:0 0 0 1px #7a652e inset}
   .model .row{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
   .model .name{font-weight:700;font-size:14px}
   .model .canon{font-size:11.5px;color:var(--muted);font-family:Consolas,monospace;word-break:break-all}
@@ -86,6 +88,7 @@
   .badge.run{background:#1f4d32;color:#7dffb0;border:1px solid #2e7a4d}
   .badge.idle{background:#2a2a38;color:var(--muted);border:1px solid var(--border)}
   .badge.load{background:#4d3f1f;color:#ffd98a;border:1px solid #7a652e}
+  .badge.unload{background:#433a24;color:#ffd98a;border:1px solid #7a652e}
   .log{background:#0e0e14;border:1px solid var(--border);border-radius:12px;padding:12px;
        font:12px/1.55 Consolas,monospace;color:#aab0c2;max-height:200px;overflow:auto;white-space:pre-wrap}
   .foot{color:var(--muted);font-size:11.5px;margin-top:16px;display:flex;gap:14px;flex-wrap:wrap}
@@ -153,7 +156,7 @@
 
   <div class="card hero" id="hero">
     <div>
-      <div class="label">Сейчас запущено</div>
+      <div class="label" id="heroLabel">Сейчас запущено</div>
       <div class="model" id="heroModel">—</div>
       <div class="meta">
         <span>canonical <b id="heroCanon">—</b></span>
@@ -183,7 +186,7 @@
 
   <div class="swap">
     <span class="dot" id="swapDot"></span>
-    <span id="swapText">Свап не идёт</span>
+    <span id="swapText">—</span>
     <span class="bar" id="swapBar"><i style="width:100%"></i></span>
     <span id="swapQueue">queue 0</span>
   </div>
@@ -341,6 +344,7 @@
 
 <div class="toast" id="toast"></div>
 
+<script src="/dashboard-view.js"></script>
 <script>
 let KEY = localStorage.getItem("strata_key") || "";
 let selected = "", models = [], state = null, mon = null, sharedOn = false, idleLoaded = false;
@@ -413,6 +417,10 @@ async function refresh(){
     state = await rs.json();
     models = (await rm.json()).data || [];
     if (!selected) selected = state.selected || state.loaded_preset || "";
+    // paint the manager state before /metrics: that request goes through the
+    // engine, which is absent while a model is loading and disconnected while it
+    // unloads. Waiting for it made the strip show the previous state for seconds.
+    renderAll();
     // engine monitor metrics (through the router's /metrics proxy)
     try {
       const rmon = await api("/metrics?requests=all");
@@ -455,12 +463,12 @@ function renderAll(){
       (Number(tot.since) !== Number(baseline.since) || (Number(tot.requests) || 0) < (Number(baseline.requests) || 0)))
     dropBaseline();
   const g = (s.gpus && s.gpus[0]) || null;
-  const running = !!s.loaded_preset;
-  const loading = !running && (s.swap_running || !!s.active);
-  const mode = running ? "RUNNING" : loading ? "LOADING" : "STOPPED";
+  const mode = DashboardView.mode(s);
+  const running = DashboardView.isRunning(s);
 
   document.getElementById("topState").textContent = mode;
-  document.getElementById("topDot").className = "dot " + (running ? "ok" : loading ? "warn" : "err");
+  document.getElementById("topDot").className = "dot " +
+    (mode === "RUNNING" ? "ok" : mode === "STOPPED" ? "err" : "warn");
   document.getElementById("portPill").textContent = ":" + s.public_port + " → :" + s.engine_port;
   document.getElementById("idlePill").textContent = "idle " + (s.idle_enabled ? s.idle_minutes + " min" : "off");
   if (!idleLoaded && s.idle_minutes != null) {
@@ -472,15 +480,19 @@ function renderAll(){
     ? ("выгрузка через " + s.idle_minutes + " мин простоя")
     : "выгрузка выключена";
 
+  const view = DashboardView.hero(s);
   const hero = document.getElementById("hero");
-  hero.className = "card hero " + (running ? "" : loading ? "loading" : "stopped");
-  document.getElementById("heroModel").textContent = running ? s.loaded_preset : loading ? ("loading " + (s.active || "…")) : "engine stopped";
-  document.getElementById("heroCanon").textContent = running ? (s.loaded_model || "—") : "—";
-  document.getElementById("heroCtx").textContent = running ? Math.round((s.context||0)/1024) + "K" : "—";
-  document.getElementById("heroImg").style.display = running && s.image ? "" : "none";
-  document.getElementById("heroEngine").textContent = s.engine_state || "—";
+  hero.className = "card hero " + view.className;
+  document.getElementById("heroLabel").textContent = view.label;
+  document.getElementById("heroModel").textContent = view.model;
+  document.getElementById("heroCanon").textContent = view.canon;
+  document.getElementById("heroCtx").textContent = view.ctx;
+  document.getElementById("heroImg").style.display = view.image ? "" : "none";
+  document.getElementById("heroEngine").textContent = view.engine;
   document.getElementById("heroPid").textContent = (s.host_pid||0) + " / " + (s.server_pid||0);
-  document.getElementById("btnStart").disabled = !selected || (running && selected === s.loaded_preset);
+  document.getElementById("btnStart").disabled = !selected ||
+    (running && selected === s.loaded_preset) ||
+    (DashboardView.phaseOf(s) === "loading" && DashboardView.presetOf(s) === selected);
   const el = document.getElementById("errline");
   el.style.display = s.error ? "block" : "none"; el.textContent = s.error || "";
 
@@ -511,17 +523,17 @@ function renderAll(){
 
   const swap = document.getElementById("swapText");
   const bar = document.getElementById("swapBar");
-  if (s.swap_running) {
-    swap.textContent = "Загрузка " + (s.active || s.wanted || "…");
-    bar.className = "bar anim"; bar.innerHTML = "<i></i>";
-    document.getElementById("swapDot").className = "dot warn";
-  } else {
-    const last = (s.log && s.log.length) ? s.log[s.log.length-1] : "—";
-    swap.textContent = "Свап не идёт · " + last;
-    bar.className = "bar"; bar.innerHTML = '<i style="width:100%"></i>';
-    document.getElementById("swapDot").className = "dot " + (running ? "ok" : "err");
-  }
-  document.getElementById("swapQueue").textContent = s.swap_running ? "queue 1" : "queue 0";
+  // the strip reports the transition itself (load vs unload + elapsed time).
+  // The last log line stays in the journal below and in the hover title: pasting
+  // it here made "switch did not finish ..." look like the current state.
+  const swapView = DashboardView.swapView(s);
+  swap.textContent = swapView.text;
+  const lastLog = (s.log && s.log.length) ? s.log[s.log.length-1] : "";
+  swap.title = lastLog;
+  bar.className = "bar" + (swapView.anim ? " anim" : "");
+  bar.innerHTML = swapView.anim ? "<i></i>" : '<i style="width:100%"></i>';
+  document.getElementById("swapDot").className = "dot " + swapView.dot;
+  document.getElementById("swapQueue").textContent = "queue " + DashboardView.queueCount(s);
 
   renderMonitor(m, eng, live, hw, hs, tot);
   renderModels();
@@ -768,18 +780,21 @@ function renderModels(){
     html += '<div class="grid models">';
     for (const m of groups[key]) {
       const id = m.id;
-      const loaded = s.loaded_preset === id;
-      const loading = !loaded && (s.active === id);
+      const st = DashboardView.modelState(id, s);
+      const loaded = st === "run";
+      const busy = st === "load" || st === "unload";
       const canImg = !!(m.architecture && (m.architecture.input_modalities||[]).indexOf("image") >= 0);
       const sel = selected === id;
-      html += '<div class="model ' + (loaded?'loaded ':'') + (sel?'sel ':'') + '" onclick="pick(\'' + id + '\')">'
+      const badge = st === "run" ? "RUNNING" : st === "load" ? "загрузка" : st === "unload" ? "выгрузка" : "idle";
+      const btn = st === "run" ? "Запущена" : st === "load" ? "Загружается" : st === "unload" ? "Выгружается" : "▶ Start";
+      html += '<div class="model ' + (loaded?'loaded ':'') + (busy?st+' ':'') + (sel?'sel ':'') + '" onclick="pick(\'' + id + '\')">'
         + '<div class="row"><span class="name">' + famOf(id) + '</span><span class="chip">' + key + '</span>'
         + (canImg ? '<span class="chip">vision</span>' : '')
         + '<span style="flex:1"></span>'
-        + '<span class="badge ' + (loaded?'run':loading?'load':'idle') + '">' + (loaded?'RUNNING':loading?'загрузка':'idle') + '</span></div>'
+        + '<span class="badge ' + st + '">' + badge + '</span></div>'
         + '<div class="canon">' + id + '</div>'
         + '<div class="foot">'
-        + '<button class="btn ' + (loaded?'':'primary') + ' small" ' + (loaded?'disabled':'') + ' onclick="startModel(\'' + id + '\', event)">' + (loaded?'Запущена':'▶ Start') + '</button>'
+        + '<button class="btn ' + (loaded||busy?'':'primary') + ' small" ' + (loaded||busy?'disabled':'') + ' onclick="startModel(\'' + id + '\', event)">' + btn + '</button>'
         + (m.meta && m.meta.preset ? '<span class="canon">' + m.meta.preset + '</span>' : '')
         + '</div></div>';
     }

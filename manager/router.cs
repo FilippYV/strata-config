@@ -49,6 +49,7 @@ namespace StrataManager
       if (path == "/v1/models" && ctx.Request.HttpMethod == "GET") { WriteJson(ctx, 200, CatalogJson()); return; }
       if (path.StartsWith("/manager/")) { HandleApi(ctx, path); return; }
       if (path == "/dash" || path == "/dash/") { ServeDashboard(ctx); return; }
+      if (path == "/dashboard-view.js") { ServeDashboardAsset(ctx, "dashboard-view.js", "text/javascript"); return; }
       if (path == "/settings" || path == "/config" || path == "/health") {
         // the engine's own settings endpoints: the dashboard edits sampling defaults
         // through them, and the engine's web UI expects them on the same origin too.
@@ -429,6 +430,12 @@ namespace StrataManager
       // which preset the worker is loading right now (empty when it is idle): tells a
       // cancelled transition apart from one that is still queued
       sb.Append(",\"active\":\"" + Escape(ActivePreset) + "\"");
+      // direction + age of the current transition: the UI must show a load and an
+      // unload differently, and a stop can take tens of seconds
+      sb.Append(",\"phase\":\"" + Escape(st.Phase) + "\"");
+      sb.Append(",\"phase_preset\":\"" + Escape(st.PhasePreset) + "\"");
+      sb.Append(",\"phase_seconds\":" + st.PhaseSeconds);
+      sb.Append(",\"stop_pending\":" + (st.StopPending ? "true" : "false"));
       sb.Append(",\"swap_running\":" + (SwapRunning ? "true" : "false"));
       sb.Append(",\"engine_state\":\"" + Escape(EngineLiveState()) + "\"");
       sb.Append(",\"loaded_model\":\"" + Escape(st.LoadedCanonical ?? "") + "\"");
@@ -484,15 +491,20 @@ namespace StrataManager
 
     private void ServeDashboard(HttpListenerContext ctx)
     {
-      string file = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "dashboard.html");
+      ServeDashboardAsset(ctx, "dashboard.html", "text/html");
+    }
+
+    private void ServeDashboardAsset(HttpListenerContext ctx, string name, string contentType)
+    {
+      string file = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, name);
       if (!File.Exists(file)) {
-        WriteJson(ctx, 404, "{\"error\":\"dashboard.html not found\"}");
+        WriteJson(ctx, 404, "{\"error\":\"" + Escape(name + " not found") + "\"}");
         return;
       }
       try {
         byte[] bytes = File.ReadAllBytes(file);
         ctx.Response.StatusCode = 200;
-        ctx.Response.ContentType = "text/html; charset=utf-8";
+        ctx.Response.ContentType = contentType + "; charset=utf-8";
         ctx.Response.Headers["Cache-Control"] = "no-store";
         ctx.Response.ContentLength64 = bytes.Length;
         ctx.Response.OutputStream.Write(bytes, 0, bytes.Length);

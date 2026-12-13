@@ -243,12 +243,17 @@ namespace StrataManager
 
     private void HighlightModels()
     {
+      string phase = mgr.Phase;
+      string phasePreset = mgr.PhasePreset;
       foreach (Button b in modelButtons) {
         if (!b.Enabled) continue;
         Spec s = mgr.Find(b.Tag as string);
         bool loaded = s != null && mgr.LoadedPreset == s.Preset;
-        b.BackColor = loaded ? Color.FromArgb(30, 56, 42) : Color.FromArgb(34, 34, 46);
-        b.ForeColor = loaded ? Accent : Muted;
+        bool loading = s != null && phase == "loading" && phasePreset == s.Preset;
+        bool unloading = s != null && phase == "unloading" && phasePreset == s.Preset;
+        b.BackColor = (loading || unloading) ? Color.FromArgb(58, 47, 24)
+          : loaded ? Color.FromArgb(30, 56, 42) : Color.FromArgb(34, 34, 46);
+        b.ForeColor = (loading || unloading) ? Warn : loaded ? Accent : Muted;
       }
     }
 
@@ -256,18 +261,28 @@ namespace StrataManager
     {
       Graphics g = e.Graphics;
       string preset = mgr.LoadedPreset;
-      // a swap the worker is loading (or has queued) shows even when nothing is ready
-      // yet, otherwise a long load looks like an idle engine
-      string active = mgr.ActivePreset;
-      string line = preset != null
-        ? preset + "   " + mgr.LoadedCanonical + "   ctx " + mgr.LoadedContext +
+      // a transition shows even when nothing is ready yet, otherwise a long load or
+      // unload looks like an idle engine
+      string phase = mgr.Phase;
+      string phasePreset = mgr.PhasePreset;
+      string line;
+      if (phase == "loading" || phase == "unloading")
+        line = (phase == "loading" ? "loading " : "unloading ") + phasePreset +
+          "   " + mgr.PhaseSeconds + "s" +
+          (mgr.StopPending && phase == "loading" ? "   then unload" : "") +
+          "   engine :" + mgr.Cfg.EnginePort;
+      else if (mgr.StopPending)
+        line = "unloading   stop queued   engine :" + mgr.Cfg.EnginePort;
+      else if (preset != null)
+        line = preset + "   " + mgr.LoadedCanonical + "   ctx " + mgr.LoadedContext +
           (mgr.LoadedImage ? "   image" : "") + "   engine :" + mgr.Cfg.EnginePort +
-          "   pid " + mgr.HostPid + "/" + mgr.ServerPid
-        : active.Length > 0
-          ? "loading " + active + (mgr.SwapRunning ? "" : "  (queued)") + "   engine :" + mgr.Cfg.EnginePort
-          : "engine stopped   selected " + mgr.SelectedId;
-      Color c = preset != null ? (mgr.ErrorLine.Length > 0 ? Err : Accent)
-        : active.Length > 0 ? Warn : Muted;
+          "   pid " + mgr.HostPid + "/" + mgr.ServerPid;
+      else if (mgr.ActivePreset.Length > 0)
+        line = "loading " + mgr.ActivePreset + "   engine :" + mgr.Cfg.EnginePort;
+      else
+        line = "engine stopped   selected " + mgr.SelectedId;
+      Color c = preset != null && phase != "unloading" ? (mgr.ErrorLine.Length > 0 ? Err : Accent)
+        : phase.Length > 0 || mgr.StopPending ? Warn : Muted;
       Draw(g, line, 9f, c, 0, 0);
       if (mgr.ErrorLine.Length > 0) Draw(g, mgr.ErrorLine, 8f, Err, 0, 16);
       string mode = mgr.RouterBound ? ":" + mgr.Cfg.PublicPort + " proxy" : ":" + mgr.Cfg.PublicPort + " observer";

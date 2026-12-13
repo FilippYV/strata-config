@@ -1,0 +1,149 @@
+/* End-to-end state test: starts a copy of manager.exe against a fake `strata`
+ * CLI and a stub engine. No GPU, no real model.
+ *
+ * It reproduces the startup failure behind "Свап не идёт · switch did not finish":
+ * the fake status CLI always reports "nothing running", exactly like the real CLI
+ * lagging behind a launch, while the request must keep loading.
+ *
+ * Run: node --test manager/tests/integration.test.js
+ */
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const net = require('node:net');
+const { spawn } = require('node:child_process');
+
+const ROOT = path.resolve(__dirname, '..');
+const MANAGER_EXE = process.env.STRATA_MANAGER_EXE || path.join(ROOT, 'manager.exe');
+const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+function freePort() {
+  return new Promise((resolve, reject) => {
+    const srv = net.createServer();
+    srv.on('error', reject);
+    srv.listen(0, '127.0.0.1', () => {
+      const port = srv.address().port;
+      srv.close(() => resolve(port));
+    });
+  });
+}
+
+async function fetchJson(url, init) {
+  const res = await fetch(url, init);
+  if (!res.ok) throw new Error(url + ' -> HTTP ' + res.status);
+  return res.json();
+}
+
+async function waitState(base, predicate, timeoutMs, label) {
+  const end = Date.now() + timeoutMs;
+  let last = null;
+  while (Date.now() < end) {
+    try {
+      last = await fetchJson(base + '/manager/state');
+      if (predicate(last)) return last;
+    } catch (e) { /* the manager is still binding its port */ }
+    await delay(100);
+  }
+  throw new Error('timeout waiting for ' + label + '; last state: ' + JSON.stringify(last));
+}
+
+function killTree(pid) {
+  return new Promise((resolve) => {
+    if (!pid) { resolve(); return; }
+    const p = spawn('taskkill', ['/PID', String(pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true });
+    p.on('exit', resolve);
+    p.on('error', resolve);
+  });
+}
+
+test('manager loads and unloads a fake model without the status tick aborting it', { timeout: 90000 }, async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'strata-manager-it-'));
+  let mgr = null;
+  try {
+    fs.copyFileSync(MANAGER_EXE, path.join(dir, 'manager.exe'));
+    fs.copyFileSync(path.join(__dirname, 'fake_strata.py'), path.join(dir, 'fake_strata.py'));
+    fs.copyFileSync(path.join(__dirname, 'fake_engine.py'), path.join(dir, 'fake_engine.py'));
+    fs.writeFileSync(path.join(dir, 'fake_strata.cmd'),
+      '@echo off\r\npython "%~dp0fake_strata.py" %*\r\n', 'utf8');
+
+    const publicPort = await freePort();
+    const enginePort = await freePort();
+    const router = {
+      public_port: publicPort,
+      engine_port: enginePort,
+      engine_access: 'local',
+      strata_cmd: path.join(dir, 'fake_strata.cmd'),
+      api_key_file: '',
+      work_dir: dir,
+      swap_timeout_s: 30,
+      status_poll_ms: 500,
+      metrics_poll_ms: 500,
+      gpu_poll_ms: 5000,
+      idle_enabled: false,
+      groups_file: path.join(dir, 'groups.json'),
+      log: path.join(dir, 'swaps.log'),
+      models: [{
+        id: 'fake', preset: 'fake', canonical: 'fake-model', name: 'fake',
+        context: 1024, image: false, launch: ['--preset', 'fake']
+      }]
+    };
+    fs.writeFileSync(path.join(dir, 'router.json'), JSON.stringify(router), 'utf8');
+    fs.writeFileSync(path.join(dir, 'groups.json'),
+      JSON.stringify({ groups: [{ name: 'All', default: 'fake', items: ['fake'] }] }), 'utf8');
+
+    mgr = spawn(path.join(dir, 'manager.exe'),
+      ['--no-ui', '--instance', 'it-' + path.basename(dir),
+       '--port', String(publicPort), '--engine-port', String(enginePort)],
+      { cwd: dir, stdio: 'ignore', windowsHide: true });
+
+    const base = 'http://127.0.0.1:' + publicPort;
+    const idle = await waitState(base, (s) => s.ok === true, 15000, 'manager start');
+    assert.equal(idle.phase, '');
+    assert.equal(idle.swap_running, false);
+
+    await fetchJson(base + '/manager/start?model=fake');
+
+    const loading = await waitState(base, (s) => s.phase === 'loading', 5000, 'loading phase');
+    assert.equal(loading.phase_preset, 'fake');
+    assert.equal(loading.active, 'fake');
+    assert.equal(loading.swap_running, true);
+
+    const aged = await waitState(base,
+      (s) => s.phase === 'loading' && s.phase_seconds >= 1, 10000, 'loading elapsed time');
+    assert.ok(aged.phase_seconds >= 1, 'phase_seconds must grow while the model loads');
+
+    const loaded = await waitState(base,
+      (s) => s.loaded_preset === 'fake' && s.phase === '', 30000, 'loaded model');
+    assert.equal(loaded.loaded_model, 'fake-model');
+    assert.equal(loaded.swap_running, false);
+    const log = loaded.log.join('\n');
+    assert.match(log, /loaded fake/, 'request must finish with "loaded", not a fake timeout');
+    assert.doesNotMatch(log, /switch did not finish/,
+      'status tick must not abort a load that is still in progress');
+
+    await fetchJson(base + '/manager/stop');
+
+    const unloading = await waitState(base, (s) => s.phase === 'unloading', 5000, 'unloading phase');
+    assert.equal(unloading.phase_preset, 'fake');
+    assert.equal(unloading.stop_pending, true);
+
+    const unloadAged = await waitState(base,
+      (s) => s.phase === 'unloading' && s.phase_seconds >= 1, 10000, 'unload elapsed time');
+    assert.ok(unloadAged.phase_seconds >= 1, 'phase_seconds must grow while the model unloads');
+
+    const stopped = await waitState(base,
+      (s) => s.loaded_preset === '' && s.phase === '' && !s.stop_pending, 20000, 'stopped model');
+    assert.equal(stopped.swap_running, false);
+  } finally {
+    await killTree(mgr && mgr.pid);
+    try {
+      const pidFile = path.join(dir, 'fake_engine.pid');
+      if (fs.existsSync(pidFile)) await killTree(fs.readFileSync(pidFile, 'utf8').trim());
+    } catch (e) { /* already gone */ }
+    try { fs.rmSync(dir, { recursive: true, force: true }); } catch (e) { /* best effort */ }
+  }
+});
