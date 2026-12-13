@@ -37,6 +37,7 @@ internal static class ManagerStateTests
     Run("WaitCanonical stops when superseded", WaitCanonicalStopsWhenSuperseded);
     Run("RequestCustom yields to a newer request", RequestCustomYields);
     Run("forward timeout config parses and saves", ForwardTimeoutConfig);
+    Run("launch JSON becomes a human-readable error", ParseLaunchResultTest);
     Run("dashboard assets bypass remote auth, data paths do not", DashboardAssetsExempt);
     Run("canonical + context picks the right 256K/512K variant", CanonicalContextMatch);
     Run("probe treats a running unloaded engine as present", ProbeUnloadedEngine);
@@ -279,6 +280,29 @@ internal static class ManagerStateTests
     Assert(unknown == "qwen4-ud-q8-256k", "unknown context must fall back to the first variant");
   }
 
+  private static void ParseLaunchResultTest()
+  {
+    bool ok, reused;
+    string error;
+    Engine.ParseLaunchResult(0,
+      "{\"schema_version\":1,\"ok\":true,\"reused\":true,\"urls\":[\"http://127.0.0.1:8081\"]}",
+      "", out ok, out reused, out error);
+    Assert(ok, "ok:true must parse as success");
+    Assert(reused, "reused:true must be reported");
+    Assert(error.Length == 0, "success must not produce an error");
+
+    Engine.ParseLaunchResult(0,
+      "{\"ok\":false,\"error\":{\"code\":2,\"message\":\"helper stopped\"}}",
+      "", out ok, out reused, out error);
+    Assert(!ok, "ok:false must parse as failure");
+    Assert(error == "code 2: helper stopped", "unexpected error text: " + error);
+    Assert(!error.Contains("schema_version"), "raw JSON leaked into the error");
+
+    Engine.ParseLaunchResult(1, "", "boom", out ok, out reused, out error);
+    Assert(!ok, "non-zero exit must parse as failure");
+    Assert(error.Contains("boom"), "stderr text was not used: " + error);
+  }
+
   private static void ForwardTimeoutConfig()
   {
     string dir = NewTempDir();
@@ -288,17 +312,22 @@ internal static class ManagerStateTests
     c.LogFile = Path.Combine(dir, "swaps.log");
     c.WorkDir = dir;
     c.ForwardTimeoutSeconds = 1200;
+    c.StartReadyTimeoutSeconds = 180;
     c.Models.Add(Spec("m", "canonical"));
     Loader.SaveConfig(c);
     Config loaded = Loader.LoadConfig(c.SourcePath);
     Assert(loaded.ForwardTimeoutSeconds == 1200,
       "saved forward_timeout_s did not round-trip: " + loaded.ForwardTimeoutSeconds);
+    Assert(loaded.StartReadyTimeoutSeconds == 180,
+      "saved start_ready_timeout_s did not round-trip: " + loaded.StartReadyTimeoutSeconds);
 
     File.WriteAllText(Path.Combine(dir, "old.json"),
       "{\"models\":[{\"id\":\"m\",\"preset\":\"m\",\"canonical\":\"c\"}]}");
     Config old = Loader.LoadConfig(Path.Combine(dir, "old.json"));
     Assert(old.ForwardTimeoutSeconds == 900,
       "missing forward_timeout_s must default to 900, got " + old.ForwardTimeoutSeconds);
+    Assert(old.StartReadyTimeoutSeconds == 120,
+      "missing start_ready_timeout_s must default to 120, got " + old.StartReadyTimeoutSeconds);
   }
 
   // /v1/models can be empty while /health says loaded:false. Probe must return a

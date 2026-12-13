@@ -874,6 +874,7 @@ namespace StrataManager
         Cfg.WorkDir = nc.WorkDir;
         Cfg.SwapTimeoutSeconds = nc.SwapTimeoutSeconds;
         Cfg.ForwardTimeoutSeconds = nc.ForwardTimeoutSeconds;
+        Cfg.StartReadyTimeoutSeconds = nc.StartReadyTimeoutSeconds;
         Cfg.IdleEnabled = nc.IdleEnabled;
         Cfg.IdleMinutes = nc.IdleMinutes;
         Cfg.WarmupOnLoad = nc.WarmupOnLoad;

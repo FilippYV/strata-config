@@ -22,6 +22,9 @@ namespace StrataManager
     public bool Ok;
     public string Message = "";
     public int Seconds;
+    // launch reported `reused:true`: the CLI returned success for an already
+    // running profile; a failed readiness check may retry with a fresh start
+    public bool Reused;
   }
 
   internal sealed class Engine
@@ -131,21 +134,14 @@ namespace StrataManager
 
     public OpResult Start(string preset)
     {
-      OpResult r = new OpResult();
-      Stopwatch sw = Stopwatch.StartNew();
+      if (string.IsNullOrEmpty(preset)) {
+        OpResult bad = new OpResult();
+        bad.Message = "preset is empty";
+        return bad;
+      }
       string args = "launch --preset " + preset + " --port " + cfg.EnginePort +
         " --access " + cfg.EngineAccess + " --yes --no-tui --restart --output json";
-      string so, se;
-      int code = RunCli(args, 240000, out so, out se);
-      r.Seconds = (int)sw.Elapsed.TotalSeconds;
-      if (code == 0) {
-        r.Ok = WaitReady(30000) != null;
-        r.Message = r.Ok ? "ready" : Trim(so + " " + se, 200);
-      } else {
-        r.Ok = false;
-        r.Message = Trim(so + " " + se, 200);
-      }
-      return r;
+      return StartWithArgs(args);
     }
 
     // starts a model from its saved launch list (falls back to --preset when empty)
@@ -153,19 +149,80 @@ namespace StrataManager
     {
       if (spec == null) return Start((string)null);
       if (spec.Launch == null || spec.Launch.Count == 0) return Start(spec.Preset);
+      return StartWithArgs(BuildArgs(spec, false));
+    }
+
+    private OpResult StartWithArgs(string args)
+    {
+      OpResult r = StartOnce(args);
+      if (!r.Ok && r.Reused) {
+        // launch reused a running profile that never reported ready: stop it and
+        // try one fresh start instead of reporting the same failure forever
+        Stop();
+        OpResult retry = StartOnce(args);
+        retry.Seconds += r.Seconds;
+        retry.Message = retry.Ok ? "ready after retry" : retry.Message;
+        return retry;
+      }
+      return r;
+    }
+
+    private OpResult StartOnce(string args)
+    {
       OpResult r = new OpResult();
       Stopwatch sw = Stopwatch.StartNew();
       string so, se;
-      int code = RunCli(BuildArgs(spec, false), 240000, out so, out se);
+      int code = RunCli(args, 240000, out so, out se);
       r.Seconds = (int)sw.Elapsed.TotalSeconds;
-      if (code == 0) {
-        r.Ok = WaitReady(30000) != null;
-        r.Message = r.Ok ? "ready" : Trim(so + " " + se, 200);
-      } else {
+      bool ok, reused;
+      string error;
+      ParseLaunchResult(code, so, se, out ok, out reused, out error);
+      r.Reused = reused;
+      if (!ok) {
         r.Ok = false;
-        r.Message = Trim(so + " " + se, 200);
+        r.Message = error;
+        return r;
       }
+      int readySeconds = Math.Max(10, Math.Min(600, cfg.StartReadyTimeoutSeconds));
+      ProbeResult p = WaitReady(readySeconds * 1000);
+      if (p == null) {
+        r.Ok = false;
+        r.Message = "engine did not become ready in " + readySeconds + "s" +
+          (reused ? " (launch reused a running profile)" : "");
+        return r;
+      }
+      r.Ok = true;
+      r.Message = "ready";
       return r;
+    }
+
+    // Turn the CLI envelope into a short UI/log message. Never pass the raw
+    // {"schema_version":...,"ok":true,"reused":true,...} JSON to the dashboard.
+    internal static void ParseLaunchResult(int code, string stdout, string stderr,
+      out bool ok, out bool reused, out string error)
+    {
+      ok = code == 0;
+      reused = false;
+      error = "";
+      Dictionary<string, object> d = Json.Parse(stdout);
+      if (d != null) {
+        bool jsonOk = Json.Bool(d, "ok", true);
+        reused = Json.Bool(d, "reused", false);
+        Dictionary<string, object> err = Json.Dict(Json.Get(d, "error"));
+        if (err != null) {
+          string msg = Json.Str(err, "message", "");
+          int ec = Json.Int(err, "code", 0);
+          if (msg.Length > 0) error = (ec != 0 ? "code " + ec + ": " : "") + msg;
+        }
+        if (!jsonOk) ok = false;
+      }
+      if (code != 0) ok = false;
+      if (!ok && error.Length == 0) {
+        string raw = (stderr ?? "").Trim();
+        if (raw.Length == 0) raw = (stdout ?? "").Trim();
+        error = Trim(raw, 300);
+      }
+      if (ok) error = "";
     }
 
     // `strata launch ... --plan` for the card editor: returns the JSON report in Message

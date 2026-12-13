@@ -116,6 +116,24 @@ test('seconds are never negative and missing seconds stay hidden', () => {
   assert.equal(view.swapView(state({ phase: 'unloading', phase_preset: 'a', phase_seconds: 1.9 })).text, 'Выгрузка a · 1 с');
 });
 
+test('a model switch does not paint the old preset as RUNNING', () => {
+  const loading = state({
+    loaded_preset: 'A', loaded_model: 'canon-a', context: 1024,
+    phase: 'loading', phase_preset: 'B', swap_running: true, active: 'B'
+  });
+  assert.equal(view.mode(loading), 'LOADING');
+  assert.equal(view.isRunning(loading), false, 'old A must not be RUNNING while B loads');
+  assert.equal(view.modelState('A', loading), 'idle');
+  assert.equal(view.modelState('B', loading), 'load');
+
+  const unloading = state({
+    loaded_preset: 'A', loaded_model: 'canon-a', context: 1024,
+    phase: 'unloading', phase_preset: 'A', swap_running: true, stop_pending: true
+  });
+  assert.equal(view.isRunning(unloading), false);
+  assert.equal(view.modelState('A', unloading), 'unload');
+});
+
 test('dashboard remembers the remote key per browser origin and saves on Enter', () => {
   const html = fs.readFileSync(path.join(__dirname, '..', 'dashboard.html'), 'utf8');
   assert.match(html, /localStorage\.getItem\("strata_key"\)/);

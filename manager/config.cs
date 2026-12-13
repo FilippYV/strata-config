@@ -39,6 +39,9 @@ namespace StrataManager
     // forwarded model requests: a big-context prefill can take many minutes, so the
     // proxy must not use a fixed 300 s timeout
     public int ForwardTimeoutSeconds = 900;
+    // after `strata launch` returns, how long to wait for /v1/models or /health
+    // to report the model loaded (the CLI normally blocks until ready)
+    public int StartReadyTimeoutSeconds = 120;
     public int StatusPollMs = 2000;
     public int MetricsPollMs = 1000;
     public int GpuPollMs = 5000;
@@ -97,6 +100,7 @@ namespace StrataManager
       c.WorkDir = Json.Str(d, "work_dir", c.WorkDir);
       c.SwapTimeoutSeconds = Json.Int(d, "swap_timeout_s", c.SwapTimeoutSeconds);
       c.ForwardTimeoutSeconds = Json.Int(d, "forward_timeout_s", c.ForwardTimeoutSeconds);
+      c.StartReadyTimeoutSeconds = Json.Int(d, "start_ready_timeout_s", c.StartReadyTimeoutSeconds);
       c.StatusPollMs = Json.Int(d, "status_poll_ms", c.StatusPollMs);
       c.MetricsPollMs = Json.Int(d, "metrics_poll_ms", c.MetricsPollMs);
       c.GpuPollMs = Json.Int(d, "gpu_poll_ms", c.GpuPollMs);
@@ -147,6 +151,7 @@ namespace StrataManager
       d["work_dir"] = c.WorkDir;
       d["swap_timeout_s"] = c.SwapTimeoutSeconds;
       d["forward_timeout_s"] = c.ForwardTimeoutSeconds;
+      d["start_ready_timeout_s"] = c.StartReadyTimeoutSeconds;
       d["status_poll_ms"] = c.StatusPollMs;
       d["metrics_poll_ms"] = c.MetricsPollMs;
       d["gpu_poll_ms"] = c.GpuPollMs;

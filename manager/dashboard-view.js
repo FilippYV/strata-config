@@ -32,7 +32,9 @@
   function stopPending(s) { return !!(s && s.stop_pending); }
 
   function isRunning(s) {
-    return !!(s && s.loaded_preset) && phaseOf(s) !== "unloading";
+    // any transition (loading another preset or unloading) means the old model is
+    // not serving: the top strip/hero already paints the transition itself
+    return !!(s && s.loaded_preset) && !phaseOf(s);
   }
 
   function secondsOf(s) {
