@@ -535,9 +535,15 @@ stopPending = true;
 - [x] **P1-9** — `isRunning` false при любой фазе; старый пресет больше не RUNNING во время загрузки нового.
 - [x] Тест: `a model switch does not paint the old preset as RUNNING` (Node).
 - [x] Коммит `8227562` запушен в `origin/main`.
-- [x] `test.bat`: 12 Node + 15 C# + integration + timeout — зелёные.
-- [ ] **P1-6** — один `Snapshot()` + копия `Specs` в `CatalogJson`.
-- [ ] **P1-7** — не обнулять pids живого движка.
-- [ ] **P1-8** — cleanup `Forward` в `finally`.
-- [ ] **P1-10** — stop fallback (`runtime stop`/kill).
-- [ ] **P2-11…P2-16** — техдолг и UX.
+- [x] **P1-6** — `CatalogJson`: одна копия `Specs` + один `Snapshot()` на весь ответ.
+- [x] Тест: `catalog uses one snapshot for every model`.
+- [x] **P1-7** — `StatusTick` не обнуляет profile/pids, пока `ProbeNow()` видит живой движок.
+- [x] Тест: `status tick keeps pids while the engine is alive`.
+- [x] **P1-8** — `Forward`: `res`/`src`/`ctx.Response` закрываются в `finally` при обрыве клиента.
+- [x] **P1-10** — `Engine.Stop(profile)`: fallback на `runtime stop` по профилю из `StatusTick`, понятная ошибка `still running`; `StopEngineLocked` показывает её в `state.error`.
+- [x] Тест: `stop reports a still-running engine instead of raw JSON` (failure path).
+- [x] **P2-12** — ошибка stop больше не скрывается (`errLine = r.Ok ? "" : "stop: " + r.Message`).
+- [x] Коммит `b134ea5` запушен в `origin/main`.
+- [x] `test.bat`: 12 Node + 18 C# + integration + timeout — зелёные.
+- [ ] **P2-11** — coalesce `StopEngine`.
+- [ ] **P2-13…P2-16** — cache-control, LogLine, key label, shutdown.
