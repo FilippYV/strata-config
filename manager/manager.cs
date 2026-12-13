@@ -194,6 +194,19 @@ namespace StrataManager
           // whatever model happens to share this canonical id
           if (loadedDone == null && !customLoaded) loadedDone = CanonicalToPreset(p.Id, p.Context);
         }
+      } else if (p != null) {
+        // the process is alive but reports loaded:false: never keep painting the
+        // previous model as running while the worker is about to replace it
+        lock (gate) {
+          if (loadedDone != null || loadedCanonical != null) {
+            loadedDone = null;
+            loadedCanonical = null;
+            loadedCtx = 0;
+            loadedImage = false;
+            customLoaded = false;
+            Monitor.PulseAll(gate);
+          }
+        }
       }
       return p;
     }
@@ -410,7 +423,10 @@ namespace StrataManager
             }
             continue;
           }
-          if (p != null && p.Loaded) {
+          // p != null means the engine process is up, even when /health says it is
+          // not loaded: stop it before starting, otherwise launch --restart reuses
+          // the stuck process and every retry fails the same way
+          if (p != null) {
             OpResult s = Eng.Stop();
             LogLine("stop before switch: " + (s.Ok ? "ok" : "fail") + " " + s.Seconds + "s");
           }

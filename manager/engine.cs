@@ -70,7 +70,10 @@ namespace StrataManager
       try {
         Dictionary<string, object> d = Json.Parse(body);
         List<object> data = Json.List(Json.Get(d, "data"));
-        if (data.Count == 0) return null;
+        // a running engine can report an empty catalog while it is not loaded (or
+        // after an internal unload): /health still tells us the process is there,
+        // so the worker stops it instead of letting launch --restart reuse it
+        if (data.Count == 0) return ProbeHealth(port);
         Dictionary<string, object> m = Json.Dict(data[0]);
         if (m == null) return null;
         ProbeResult p = new ProbeResult();
@@ -81,6 +84,25 @@ namespace StrataManager
         if (st != null) p.Loaded = Json.Str(st, "value", "") == "loaded";
         Dictionary<string, object> arch = Json.Dict(Json.Get(m, "architecture"));
         if (arch != null) p.Image = Json.Has(arch, "input_modalities", "image");
+        return p;
+      } catch { return null; }
+    }
+
+    // /health answers even when /v1/models is empty: loaded:false means the
+    // process is alive but no model is serving, which must not look like "no engine"
+    private ProbeResult ProbeHealth(int port)
+    {
+      int status;
+      string body = Body(New("http://127.0.0.1:" + port + "/health", "GET", 1500), out status);
+      if (body == null) return null;
+      try {
+        Dictionary<string, object> h = Json.Parse(body);
+        if (h == null) return null;
+        ProbeResult p = new ProbeResult();
+        p.Id = Json.Str(h, "model", "");
+        p.Context = Json.Int(h, "max_context", 0);
+        p.Loaded = Json.Bool(h, "loaded", false);
+        p.Image = Json.Bool(h, "images", false);
         return p;
       } catch { return null; }
     }

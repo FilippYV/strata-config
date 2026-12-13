@@ -11,7 +11,10 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Net;
+using System.Net.Sockets;
 using System.Reflection;
+using System.Text;
 using System.Threading;
 using StrataManager;
 
@@ -32,6 +35,7 @@ internal static class ManagerStateTests
     Run("WaitFor distinguishes loaded, timeout and superseded", WaitForOutcomes);
     Run("dashboard assets bypass remote auth, data paths do not", DashboardAssetsExempt);
     Run("canonical + context picks the right 256K/512K variant", CanonicalContextMatch);
+    Run("probe treats a running unloaded engine as present", ProbeUnloadedEngine);
 
     Console.WriteLine();
     Console.WriteLine(passed + " passed, " + failed + " failed");
@@ -267,6 +271,59 @@ internal static class ManagerStateTests
     Assert(at256 == "qwen4-ud-q8-256k", "256K context mapped to " + at256);
     Assert(at512 == "qwen4-ud-q8-512k", "512K context mapped to " + at512);
     Assert(unknown == "qwen4-ud-q8-256k", "unknown context must fall back to the first variant");
+  }
+
+  // /v1/models can be empty while /health says loaded:false. Probe must return a
+  // non-null result, otherwise the worker thinks there is no engine and lets
+  // launch --restart reuse a stuck process forever.
+  private static void ProbeUnloadedEngine()
+  {
+    TcpListener listener = new TcpListener(IPAddress.Loopback, 0);
+    listener.Start();
+    int port = ((IPEndPoint)listener.LocalEndpoint).Port;
+    Thread server = new Thread(delegate() {
+      try {
+        for (int i = 0; i < 2; i++) {
+          using (TcpClient client = listener.AcceptTcpClient())
+          using (NetworkStream ns = client.GetStream()) {
+            byte[] buf = new byte[4096];
+            int total = 0;
+            while (total < buf.Length) {
+              int n = ns.Read(buf, total, buf.Length - total);
+              if (n <= 0) break;
+              total += n;
+              if (Encoding.ASCII.GetString(buf, 0, total).IndexOf("\r\n\r\n", StringComparison.Ordinal) >= 0) break;
+            }
+            string req = Encoding.ASCII.GetString(buf, 0, total);
+            string body = req.StartsWith("GET /v1/models", StringComparison.Ordinal)
+              ? "{\"object\":\"list\",\"data\":[]}"
+              : "{\"status\":\"ok\",\"loaded\":false,\"model\":\"fake-model\",\"max_context\":1024,\"images\":true}";
+            byte[] b = Encoding.UTF8.GetBytes(body);
+            byte[] h = Encoding.ASCII.GetBytes("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n" +
+              "Content-Length: " + b.Length + "\r\nConnection: close\r\n\r\n");
+            ns.Write(h, 0, h.Length);
+            ns.Write(b, 0, b.Length);
+            ns.Flush();
+          }
+        }
+      } catch { }
+    });
+    server.IsBackground = true;
+    server.Start();
+    try {
+      Config c = new Config();
+      c.ApiKeyFile = Path.Combine(NewTempDir(), "missing-key");
+      Engine e = new Engine(c);
+      ProbeResult p = e.Probe(port);
+      Assert(p != null, "probe returned null for a running unloaded engine");
+      Assert(!p.Loaded, "an unloaded engine must not report loaded");
+      Assert(p.Id == "fake-model", "health model was not used");
+      Assert(p.Context == 1024, "health context was not used");
+      Assert(p.Image, "health image flag was not used");
+    } finally {
+      try { listener.Stop(); } catch { }
+      server.Join(2000);
+    }
   }
 
   private static void WaitForOutcomes()
