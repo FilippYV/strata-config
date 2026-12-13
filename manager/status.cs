@@ -129,7 +129,7 @@ namespace StrataManager
       ProbeResult p = ProbeNow();
       if (p != null && p.Loaded) {
         lock (gate) {
-          if (loadedDone == null && !customLoaded) loadedDone = CanonicalToPreset(p.Id);
+          if (loadedDone == null && !customLoaded) loadedDone = CanonicalToPreset(p.Id, p.Context);
           Monitor.PulseAll(gate);
         }
       }

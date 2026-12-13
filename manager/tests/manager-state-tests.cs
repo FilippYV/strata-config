@@ -30,6 +30,8 @@ internal static class ManagerStateTests
     Run("unloading transition survives an engine-gone status tick", UnloadingSurvives);
     Run("state JSON reports loading/unloading with seconds", StateJsonReportsPhase);
     Run("WaitFor distinguishes loaded, timeout and superseded", WaitForOutcomes);
+    Run("dashboard assets bypass remote auth, data paths do not", DashboardAssetsExempt);
+    Run("canonical + context picks the right 256K/512K variant", CanonicalContextMatch);
 
     Console.WriteLine();
     Console.WriteLine(passed + " passed, " + failed + " failed");
@@ -223,6 +225,48 @@ internal static class ManagerStateTests
     Assert(Json.Bool(d, "swap_running", false), "swap_running must be true while unloading");
     Assert(Json.Bool(d, "stop_pending", false), "stop_pending is not reported");
     Assert(Json.Str(d, "active", "x") == "", "active is a loading-only field");
+  }
+
+  // regression: a remote browser loads /dash and /dashboard-view.js without the key
+  // (script tags cannot send Authorization), then enters the key for the API calls.
+  // The view-model script must be treated as a static dashboard asset, not as data.
+  private static void DashboardAssetsExempt()
+  {
+    Assert(Manager.IsDashboardAsset("/dash"), "/dash must be public");
+    Assert(Manager.IsDashboardAsset("/dash/"), "/dash/ must be public");
+    Assert(Manager.IsDashboardAsset("/dashboard-view.js"), "/dashboard-view.js must be public");
+    Assert(!Manager.IsDashboardAsset("/manager/state"), "state must stay behind auth");
+    Assert(!Manager.IsDashboardAsset("/v1/models"), "the catalog must stay behind auth");
+    Assert(!Manager.IsDashboardAsset("/metrics"), "metrics must stay behind auth");
+  }
+
+  // the 256K/512K/1M cards share one canonical id: the context from /v1/models
+  // must pick the matching preset, otherwise the dashboard reports 256K for a 512K engine
+  private static void CanonicalContextMatch()
+  {
+    string dir = NewTempDir();
+    Config c = new Config();
+    c.ManagerDir = dir;
+    c.SourcePath = Path.Combine(dir, "router.json");
+    c.GroupsFile = Path.Combine(dir, "groups.json");
+    c.LogFile = Path.Combine(dir, "swaps.log");
+    c.WorkDir = dir;
+    Spec a = Spec("qwen4-ud-q8-256k", "qwen4-35b-a3b-ud-q8_k_xl");
+    a.Context = 262144;
+    Spec b = Spec("qwen4-ud-q8-512k", "qwen4-35b-a3b-ud-q8_k_xl");
+    b.Context = 524288;
+    c.Models.Add(a);
+    c.Models.Add(b);
+    Manager m = new Manager(c);
+
+    MethodInfo mi = typeof(Manager).GetMethod("CanonicalToPreset", BindingFlags.NonPublic | BindingFlags.Instance);
+    if (mi == null) throw new Exception("missing CanonicalToPreset");
+    string at256 = (string)mi.Invoke(m, new object[] { "qwen4-35b-a3b-ud-q8_k_xl", 262144 });
+    string at512 = (string)mi.Invoke(m, new object[] { "qwen4-35b-a3b-ud-q8_k_xl", 524288 });
+    string unknown = (string)mi.Invoke(m, new object[] { "qwen4-35b-a3b-ud-q8_k_xl", 0 });
+    Assert(at256 == "qwen4-ud-q8-256k", "256K context mapped to " + at256);
+    Assert(at512 == "qwen4-ud-q8-512k", "512K context mapped to " + at512);
+    Assert(unknown == "qwen4-ud-q8-256k", "unknown context must fall back to the first variant");
   }
 
   private static void WaitForOutcomes()

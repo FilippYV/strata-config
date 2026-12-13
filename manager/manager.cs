@@ -192,16 +192,24 @@ namespace StrataManager
           loadedImage = p.Image;
           // a custom card owns the engine: its unsaved preset must not be replaced by
           // whatever model happens to share this canonical id
-          if (loadedDone == null && !customLoaded) loadedDone = CanonicalToPreset(p.Id);
+          if (loadedDone == null && !customLoaded) loadedDone = CanonicalToPreset(p.Id, p.Context);
         }
       }
       return p;
     }
 
-    private string CanonicalToPreset(string canonical)
+    // Several presets share one canonical id (the 256K/512K/1M variants): match
+    // the context too, otherwise the first spec always wins and the dashboard
+    // reports 256K while the engine actually serves 512K.
+    private string CanonicalToPreset(string canonical, int context)
     {
-      foreach (Spec s in Specs) if (s.Canonical == canonical) return s.Preset;
-      return "";
+      Spec fallback = null;
+      foreach (Spec s in Specs) {
+        if (s.Canonical != canonical) continue;
+        if (fallback == null) fallback = s;
+        if (context > 0 && s.Context == context) return s.Preset;
+      }
+      return fallback != null ? fallback.Preset : "";
     }
 
     public Spec Find(string id)

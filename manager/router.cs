@@ -34,7 +34,9 @@ namespace StrataManager
       // network. Loopback (the harness and the UI on this PC) keeps working as before.
       // The dashboard shell itself is static and holds no data: it is served without
       // the key so a remote browser can load it and enter the key for the API calls.
-      bool isDashboard = path == "/dash" || path == "/dash/";
+      // the shell and its view-model script are static and hold no data: a remote
+      // browser loads them without the key, then enters the key for the API calls
+      bool isDashboard = IsDashboardAsset(path);
       try {
         if (!isDashboard && !IPAddress.IsLoopback(ctx.Request.RemoteEndPoint.Address)) {
           string key = Eng.ApiKey;
@@ -97,6 +99,14 @@ namespace StrataManager
       }
 
       WriteJson(ctx, 404, "{\"error\":{\"code\":\"not_found\"}}");
+    }
+
+    // Static dashboard assets are served without the engine key: a remote browser
+    // must be able to load the page and its script before it can enter the key.
+    // Everything with data (state, catalog, metrics) stays behind the auth check.
+    internal static bool IsDashboardAsset(string path)
+    {
+      return path == "/dash" || path == "/dash/" || path == "/dashboard-view.js";
     }
 
     private void HandleApi(HttpListenerContext ctx, string path)
