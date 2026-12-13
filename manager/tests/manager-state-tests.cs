@@ -32,7 +32,9 @@ internal static class ManagerStateTests
     Run("crash keeps a queued switch to another model", CrashKeepsQueuedSwitch);
     Run("unloading transition survives an engine-gone status tick", UnloadingSurvives);
     Run("state JSON reports loading/unloading with seconds", StateJsonReportsPhase);
-    Run("WaitFor distinguishes loaded, timeout and superseded", WaitForOutcomes);
+    Run("WaitCurrent distinguishes loaded, timeout and superseded", WaitForOutcomes);
+    Run("RequestModel installs the queue synchronously", RequestModelQueuesSynchronously);
+    Run("WaitCanonical stops when superseded", WaitCanonicalStopsWhenSuperseded);
     Run("dashboard assets bypass remote auth, data paths do not", DashboardAssetsExempt);
     Run("canonical + context picks the right 256K/512K variant", CanonicalContextMatch);
     Run("probe treats a running unloaded engine as present", ProbeUnloadedEngine);
@@ -91,6 +93,7 @@ internal static class ManagerStateTests
     c.LogFile = Path.Combine(dir, "swaps.log");
     c.WorkDir = dir;
     c.IdleEnabled = false;
+    c.SwapTimeoutSeconds = 2; // keep the waiter threads in tests short
     c.Models.Add(Spec("qwen4-ud-q8-512k", "qwen4-35b-a3b-ud-q8_k_xl"));
     c.Models.Add(Spec("1080ti-gyro-s-k8v4-256k", "qwen3.8-flash-next-gyro-gyro-s"));
     return new Manager(c);
@@ -133,7 +136,7 @@ internal static class ManagerStateTests
 
   private static string WaitOutcome(Manager m, string preset, int timeoutMs)
   {
-    return Call(m, "WaitFor", preset, timeoutMs).ToString();
+    return Call(m, "WaitCurrent", preset, timeoutMs).ToString();
   }
 
   // regression: at startup `launch --status` still says "nothing running" while the
@@ -330,14 +333,15 @@ internal static class ManagerStateTests
   {
     Manager m = NewManager();
     Set(m, "loadedDone", "qwen4-ud-q8-512k");
+    Set(m, "wanted", "qwen4-ud-q8-512k");
     Assert(WaitOutcome(m, "qwen4-ud-q8-512k", 100) == "Loaded", "an already loaded preset must report Loaded");
 
     Set(m, "loadedDone", null);
-    Set(m, "wanted", null);
+    Set(m, "wanted", "qwen4-ud-q8-512k");
     Assert(WaitOutcome(m, "qwen4-ud-q8-512k", 120) == "Timeout", "a real timeout must report Timeout");
 
     object gate = Get(m, "gate");
-    Set(m, "wanted", null);
+    Set(m, "wanted", "qwen4-ud-q8-512k");
     Thread publisher = new Thread(delegate() {
       Thread.Sleep(40);
       lock (gate) {
@@ -350,5 +354,50 @@ internal static class ManagerStateTests
     string outcome = WaitOutcome(m, "qwen4-ud-q8-512k", 5000);
     publisher.Join(2000);
     Assert(outcome == "Superseded", "a newer request must report Superseded, got " + outcome);
+  }
+
+  // regression: RequestModel used to set wanted inside the waiter thread, so the
+  // scheduler, not the call order, decided which request won.
+  private static void RequestModelQueuesSynchronously()
+  {
+    Manager m = NewManager();
+    m.RequestModel("qwen4-ud-q8-512k");
+    Assert(Convert.ToString(Get(m, "wanted")) == "qwen4-ud-q8-512k",
+      "first request was not queued synchronously: " + Convert.ToString(Get(m, "wanted")));
+    m.RequestModel("1080ti-gyro-s-k8v4-256k");
+    Assert(Convert.ToString(Get(m, "wanted")) == "1080ti-gyro-s-k8v4-256k",
+      "second request did not win synchronously: " + Convert.ToString(Get(m, "wanted")));
+    m.CancelRequest();
+  }
+
+  // regression: WaitCanonical used to call WaitFor() again after Superseded, which
+  // set wanted back to the old preset every ~2 s and stole the queue from a newer request.
+  private static void WaitCanonicalStopsWhenSuperseded()
+  {
+    Manager m = NewManager();
+    // a closed loopback port: ProbeNow() sees no engine and the wait stays active
+    TcpListener scratch = new TcpListener(IPAddress.Loopback, 0);
+    scratch.Start();
+    int port = ((IPEndPoint)scratch.LocalEndpoint).Port;
+    scratch.Stop();
+    m.Cfg.PublicPort = port;
+
+    Spec a = m.Find("qwen4-ud-q8-512k");
+    bool? result = null;
+    Thread waiter = new Thread(delegate() {
+      try { result = (bool)Call(m, "WaitCanonical", a, 6000); }
+      catch { result = null; }
+    });
+    waiter.IsBackground = true;
+    waiter.Start();
+    Thread.Sleep(300);
+    m.RequestModel("1080ti-gyro-s-k8v4-256k");
+    Thread.Sleep(1800); // old code would have re-queued A by now
+    Assert(Convert.ToString(Get(m, "wanted")) == "1080ti-gyro-s-k8v4-256k",
+      "superseded request re-queued itself: wanted=" + Convert.ToString(Get(m, "wanted")));
+    m.CancelRequest();
+    waiter.Join(4000);
+    Assert(result.HasValue && result.Value == false,
+      "WaitCanonical must return false after Superseded");
   }
 }

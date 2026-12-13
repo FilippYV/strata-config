@@ -245,7 +245,9 @@ namespace StrataManager
       return null;
     }
 
-    // waits until the engine serves this spec's canonical id, regardless of which preset won the queue
+    // waits until the engine serves this spec's canonical id, regardless of which preset won the queue.
+    // A newer request owns the queue: this wait must return false instead of calling
+    // WaitFor() again (that used to set `wanted` back every couple of seconds).
     private bool WaitCanonical(Spec spec, int timeoutMs)
     {
       RequestModel(spec.Id);
@@ -256,8 +258,10 @@ namespace StrataManager
         if (p != null && p.Loaded && p.Id == spec.Canonical) return true;
         int rem = timeoutMs - unchecked(Environment.TickCount - start);
         if (rem <= 0) return false;
-        if (WaitFor(spec.Preset, Math.Min(rem, 2000)) != WaitOutcome.Loaded &&
-            Wanted() != spec.Preset) Thread.Sleep(400);
+        WaitOutcome o = WaitCurrent(spec.Preset, Math.Min(rem, 2000));
+        if (o == WaitOutcome.Superseded) return false;
+        // Loaded but the probe has not seen the catalog yet: do not spin
+        if (o == WaitOutcome.Loaded) Thread.Sleep(100);
       }
     }
 
@@ -327,12 +331,12 @@ namespace StrataManager
 
     private enum WaitOutcome { Loaded, Timeout, Superseded }
 
-    private WaitOutcome WaitFor(string preset, int timeoutMs)
+    // waits on the queue entry RequestModel/RequestCustom already installed.
+    // It must never write `wanted`: last-request-wins is decided synchronously in
+    // RequestModel, not by whichever waiter thread happens to run first.
+    private WaitOutcome WaitCurrent(string preset, int timeoutMs)
     {
       lock (gate) {
-        wanted = preset;
-        requestSeq++;
-        Monitor.PulseAll(gate);
         int start = Environment.TickCount; // wrap-safe elapsed arithmetic
         while (true) {
           // a custom card under a different preset does not count as this model loaded
@@ -505,10 +509,17 @@ namespace StrataManager
       Spec s = Find(id);
       if (s == null) { LogLine("unknown model id: " + id); return; }
       selectedId = id;
-      if (force) lock (gate) { forceStop = true; }
+      // last request wins: install the queue entry synchronously. Doing this
+      // inside the waiter thread let an older thread overwrite a newer request.
+      lock (gate) {
+        if (force) forceStop = true;
+        wanted = s.Preset;
+        requestSeq++;
+        Monitor.PulseAll(gate);
+      }
       Thread t = new Thread(delegate() {
         int start = Environment.TickCount;
-        WaitOutcome o = WaitFor(s.Preset, Cfg.SwapTimeoutSeconds * 1000);
+        WaitOutcome o = WaitCurrent(s.Preset, Cfg.SwapTimeoutSeconds * 1000);
         int secs = unchecked(Environment.TickCount - start) / 1000;
         if (o == WaitOutcome.Loaded) LogLine("loaded " + s.Preset);
         else if (o == WaitOutcome.Timeout)
