@@ -116,6 +116,14 @@ test('seconds are never negative and missing seconds stay hidden', () => {
   assert.equal(view.swapView(state({ phase: 'unloading', phase_preset: 'a', phase_seconds: 1.9 })).text, 'Выгрузка a · 1 с');
 });
 
+test('dashboard remembers the remote key per browser origin and saves on Enter', () => {
+  const html = fs.readFileSync(path.join(__dirname, '..', 'dashboard.html'), 'utf8');
+  assert.match(html, /localStorage\.getItem\("strata_key"\)/);
+  assert.match(html, /localStorage\.setItem\("strata_key"/);
+  assert.match(html, /onkeydown="if\(event\.key==='Enter'\)/);
+  assert.match(html, /Ключ не подошёл/);
+});
+
 test('dashboard.html uses the shared view-model instead of pasting the log line', () => {
   const html = fs.readFileSync(path.join(__dirname, '..', 'dashboard.html'), 'utf8');
   assert.match(html, /<script src="\/dashboard-view\.js"><\/script>/);

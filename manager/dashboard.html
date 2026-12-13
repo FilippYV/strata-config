@@ -146,7 +146,8 @@
     <span class="spacer"></span>
     <div class="keybar" id="keybar">
       <span>Нужен ключ для удалённого доступа:</span>
-      <input id="keyInput" type="password" placeholder="sk-strata-…" autocomplete="off">
+      <input id="keyInput" type="password" placeholder="sk-strata-…" autocomplete="off"
+             onkeydown="if(event.key==='Enter'){event.preventDefault();saveKey();}">
       <button class="btn small primary" onclick="saveKey()">Сохранить</button>
     </div>
     <span class="pill" id="updated">—</span>
@@ -346,7 +347,8 @@
 
 <script src="/dashboard-view.js"></script>
 <script>
-let KEY = localStorage.getItem("strata_key") || "";
+let KEY = "";
+try { KEY = localStorage.getItem("strata_key") || ""; } catch(e) { KEY = ""; }
 let selected = "", models = [], state = null, mon = null, sharedOn = false, idleLoaded = false;
 
 // "Clear" keeps a baseline of the engine counters and the moment it was taken:
@@ -377,10 +379,22 @@ function api(path, opts){
   opts.headers = Object.assign(authHeaders(), opts.headers || {});
   return fetch(path, opts);
 }
-function showKey(show){ document.getElementById("keybar").style.display = show ? "flex" : "none"; }
+function showKey(show){
+  const bar = document.getElementById("keybar");
+  if (show) {
+    const input = document.getElementById("keyInput");
+    if (!input.value && KEY) input.value = KEY;
+    bar.querySelector("span").textContent = KEY
+      ? "Ключ не подошёл, проверь и сохрани:"
+      : "Нужен ключ для удалённого доступа:";
+  }
+  bar.style.display = show ? "flex" : "none";
+}
 function saveKey(){
   KEY = document.getElementById("keyInput").value.trim();
-  localStorage.setItem("strata_key", KEY);
+  if (!KEY) { toast("ключ пустой"); return; }
+  try { localStorage.setItem("strata_key", KEY); }
+  catch(e) { toast("браузер не разрешает сохранить ключ"); }
   showKey(false); refresh(); loadSettings();
 }
 function toast(t){
