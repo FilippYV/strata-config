@@ -546,7 +546,9 @@ stopPending = true;
 - [x] Коммит `b134ea5` запушен в `origin/main`.
 - [x] **P2-11** — `StopEngine` coalesce: второй stop при `stopPending` не создаёт новый переход.
 - [x] Тест: `integration.test.js` — два `/manager/stop` дают один `launch --stop` (по `FAKE_STRATA_CALLS`).
-- [x] **P2-13** — `WriteJson` отдаёт `Cache-Control: no-store`, 401 — `WWW-Authenticate: Bearer`.
+- [x] **P2-13** — `WriteJson` отдаёт `Cache-Control: no-store`; 401 не кэшируется. `WWW-Authenticate` не выставляется: `HttpListenerResponse.Headers` его запрещает, 401 + no-store достаточно.
+- [x] **Security (найдено при проверке P2-13)** — auth fail-closed: если `Eng.ApiKey` пуст, `Start()`/ленивый `ReloadKey()` перечитывают файл, иначе удалённые запросы получают 503 `key_unavailable`, а не открытый доступ. Проверено: без ключа/неверный ключ → 401, верный → 200.
+- [x] Коммиты `8d6b005` (fail-closed auth) и `823e92b` (без restricted WWW-Authenticate) запушены.
 - [x] **P2-14** — `LogLine` сериализует ротацию+append под `logFileGate`.
 - [x] Тест: `LogLine survives concurrent writers` (10×100).
 - [x] **P2-15** — `keyLabel` по id вместо `querySelector("span")`.
