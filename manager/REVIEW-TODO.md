@@ -544,6 +544,13 @@ stopPending = true;
 - [x] Тест: `stop reports a still-running engine instead of raw JSON` (failure path).
 - [x] **P2-12** — ошибка stop больше не скрывается (`errLine = r.Ok ? "" : "stop: " + r.Message`).
 - [x] Коммит `b134ea5` запушен в `origin/main`.
-- [x] `test.bat`: 12 Node + 18 C# + integration + timeout — зелёные.
-- [ ] **P2-11** — coalesce `StopEngine`.
-- [ ] **P2-13…P2-16** — cache-control, LogLine, key label, shutdown.
+- [x] **P2-11** — `StopEngine` coalesce: второй stop при `stopPending` не создаёт новый переход.
+- [x] Тест: `integration.test.js` — два `/manager/stop` дают один `launch --stop` (по `FAKE_STRATA_CALLS`).
+- [x] **P2-13** — `WriteJson` отдаёт `Cache-Control: no-store`, 401 — `WWW-Authenticate: Bearer`.
+- [x] **P2-14** — `LogLine` сериализует ротацию+append под `logFileGate`.
+- [x] Тест: `LogLine survives concurrent writers` (10×100).
+- [x] **P2-15** — `keyLabel` по id вместо `querySelector("span")`.
+- [x] Тест: статическая проверка `id="keyLabel"` в `dashboard-view.test.js`.
+- [x] **P2-16** — закрытие менеджера оставляет движок (keep-warm), это описано в README; отдельного `stop_engine_on_exit` нет.
+- [x] Коммит `6c2cae3` запушен в `origin/main`.
+- [x] `test.bat`: 12 Node + 19 C# + integration + timeout — зелёные.
