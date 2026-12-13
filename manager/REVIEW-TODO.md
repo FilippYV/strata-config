@@ -524,10 +524,13 @@ stopPending = true;
 
 - [x] **P0-4** — `RequestModel` ставит `wanted`/`requestSeq` синхронно; `WaitCurrent` только ждёт.
 - [x] **P0-1** — `WaitCanonical` возвращает `false` на `Superseded`, не возвращая старый пресет в очередь.
-- [x] Тесты: `RequestModel installs the queue synchronously`, `WaitCanonical stops when superseded` (C#).
-- [x] Коммит `7fa1c45` запушен в `origin/main`.
-- [ ] **P0-2** — `RequestCustom`: stop любого живого движка и захват `active` после `swapGate`.
-- [ ] **P0-3** — настраиваемый `forward_timeout_s`.
+- [x] Тесты: `RequestModel installs the queue synchronously`, `WaitCanonical stops when superseded` (C#); коммит `7fa1c45`.
+- [x] **P0-2** — `RequestCustom`: очередь синхронно, `active`/phase после `swapGate`, stop любого живого движка (`p != null`).
+- [x] Тест: `RequestCustom yields to a newer request` (C#).
+- [x] **P0-3** — `forward_timeout_s` (default 900, clamp 1..86400), 504 `gateway_timeout` при превышении.
+- [x] Тесты: `forward timeout config parses and saves` (C#), `timeout.test.js` (integration, 504).
+- [x] Коммит `e16b2e9` запушен в `origin/main`.
+- [x] `test.bat`: 11 Node + 14 C# + integration + timeout — зелёные.
 - [ ] **P1-5** — `Engine.Start`: готовность и человекочитаемая ошибка.
 - [ ] **P1-6** — один `Snapshot()` + копия `Specs` в `CatalogJson`.
 - [ ] **P1-7** — не обнулять pids живого движка.
