@@ -530,11 +530,14 @@ stopPending = true;
 - [x] **P0-3** — `forward_timeout_s` (default 900, clamp 1..86400), 504 `gateway_timeout` при превышении.
 - [x] Тесты: `forward timeout config parses and saves` (C#), `timeout.test.js` (integration, 504).
 - [x] Коммит `e16b2e9` запушен в `origin/main`.
-- [x] `test.bat`: 11 Node + 14 C# + integration + timeout — зелёные.
-- [ ] **P1-5** — `Engine.Start`: готовность и человекочитаемая ошибка.
+- [x] **P1-5** — `Engine.Start`: разбор launch JSON, `start_ready_timeout_s` (default 120, clamp 10..600), retry после `reused`+не готов, человекочитаемая ошибка.
+- [x] Тесты: `launch JSON becomes a human-readable error`, config round-trip (`start_ready_timeout_s`).
+- [x] **P1-9** — `isRunning` false при любой фазе; старый пресет больше не RUNNING во время загрузки нового.
+- [x] Тест: `a model switch does not paint the old preset as RUNNING` (Node).
+- [x] Коммит `8227562` запушен в `origin/main`.
+- [x] `test.bat`: 12 Node + 15 C# + integration + timeout — зелёные.
 - [ ] **P1-6** — один `Snapshot()` + копия `Specs` в `CatalogJson`.
 - [ ] **P1-7** — не обнулять pids живого движка.
 - [ ] **P1-8** — cleanup `Forward` в `finally`.
-- [ ] **P1-9** — `isRunning` при loading/unloading.
 - [ ] **P1-10** — stop fallback (`runtime stop`/kill).
 - [ ] **P2-11…P2-16** — техдолг и UX.
