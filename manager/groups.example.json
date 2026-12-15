@@ -14,6 +14,11 @@
       "name": "Vision",
       "default": "gyro-s-256k",
       "items": ["gyro-s-256k", "gyro-m-256k"]
+    },
+    {
+      "name": "2 GPUs",
+      "default": "gyro-m-128k-2gpu",
+      "items": ["gyro-m-128k-2gpu"]
     }
   ]
 }

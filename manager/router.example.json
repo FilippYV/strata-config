@@ -117,6 +117,35 @@
         "--api-key-env", "STRATA_SERVER_KEY",
         "--restart", "--yes", "--no-tui"
       ]
+    },
+    {
+      "id": "gyro-m-128k-2gpu",
+      "preset": "share-gyro-m-128k-2gpu",
+      "canonical": "qwen3.8-flash-next-gyro-gyro-m",
+      "name": "Gyro-M 128k q4_0 (2 GPUs: 3080 Ti main + P100 helper, vision off)",
+      "context": 131072,
+      "image": false,
+      "clock": false,
+      "launch": [
+        "--save-preset", "share-gyro-m-128k-2gpu",
+        "--family", "gyro",
+        "--model", "Gyro-M",
+        "--model-path", "C:\\strata\\models\\models\\gyro-Gyro-M",
+        "--data-dir", "C:\\strata\\models",
+        "--context", "128k",
+        "--kv", "q4_0",
+        "--vision", "off",
+        "--drafting", "mtp",
+        "--gpu-roles", "1=main,0=helper",
+        "--set", "layer_split=8",
+        "--set", "vram-reserve-mib=768",
+        "--set", "vram-reserve-later-mib=1172",
+        "--set", "resident-budget-gib=19",
+        "--access", "lan",
+        "--port", "8080",
+        "--api-key-env", "STRATA_SERVER_KEY",
+        "--restart", "--yes", "--no-tui"
+      ]
     }
   ]
 }

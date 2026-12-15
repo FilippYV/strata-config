@@ -71,6 +71,23 @@
             { "id": "low", "body": { "reasoning_effort": "low" } },
             { "id": "high", "body": { "reasoning_effort": "high" } }
           ]
+        },
+        "gyro-m-128k-2gpu": {
+          "name": "Gyro-M 128k q4_0 (2 GPUs, vision off)",
+          "capabilities": {
+            "tools": true,
+            "input": ["text"],
+            "output": ["text"],
+            "reasoning": { "supported": true }
+          },
+          "limit": { "context": 131072, "output": 8192 },
+          "variants": [
+            { "id": "none", "body": { "reasoning_effort": "none" } },
+            { "id": "low", "body": { "reasoning_effort": "low" } },
+            { "id": "medium", "body": { "reasoning_effort": "medium" } },
+            { "id": "high", "body": { "reasoning_effort": "high" } },
+            { "id": "xhigh", "body": { "reasoning_effort": "xhigh" } }
+          ]
         }
       }
     }
