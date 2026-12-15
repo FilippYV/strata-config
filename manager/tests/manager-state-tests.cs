@@ -44,6 +44,7 @@ internal static class ManagerStateTests
     Run("LogLine survives concurrent writers", LogLineStress);
     Run("dashboard assets bypass remote auth, data paths do not", DashboardAssetsExempt);
     Run("canonical + context picks the right 256K/512K variant", CanonicalContextMatch);
+    Run("512K request is not served by a loaded 256K engine", LoadedContextIdentity);
     Run("probe treats a running unloaded engine as present", ProbeUnloadedEngine);
 
     Console.WriteLine();
@@ -282,6 +283,28 @@ internal static class ManagerStateTests
     Assert(at256 == "qwen4-ud-q8-256k", "256K context mapped to " + at256);
     Assert(at512 == "qwen4-ud-q8-512k", "512K context mapped to " + at512);
     Assert(unknown == "qwen4-ud-q8-256k", "unknown context must fall back to the first variant");
+  }
+
+  // regression: the router used to accept any engine with the same canonical id.
+  // A 512K request was then forwarded to the loaded 256K engine and never swapped.
+  private static void LoadedContextIdentity()
+  {
+    Spec a = Spec("qwen4-ud-q8-256k", "qwen4-35b-a3b-ud-q8_k_xl");
+    a.Context = 262144;
+    Spec b = Spec("qwen4-ud-q8-512k", "qwen4-35b-a3b-ud-q8_k_xl");
+    b.Context = 524288;
+    ProbeResult p = new ProbeResult();
+    p.Id = "qwen4-35b-a3b-ud-q8_k_xl";
+    p.Loaded = true;
+    p.Context = 262144;
+    Assert(Manager.Serves(p, a), "a 256K engine must serve a 256K request");
+    Assert(!Manager.Serves(p, b), "a 256K engine must not serve a 512K request");
+    p.Context = 524288;
+    Assert(Manager.Serves(p, b), "a 512K engine must serve a 512K request");
+    p.Context = 0;
+    Assert(Manager.Serves(p, b), "an unknown engine context must not force a reload");
+    p.Loaded = false;
+    Assert(!Manager.Serves(p, b), "an unloaded engine must never serve a request");
   }
 
   private static TcpListener StartLoadedEngine(int requests, out int port)

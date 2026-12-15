@@ -92,10 +92,10 @@ namespace StrataManager
           // a freshly started engine is cold: the first model request pays for reading the
           // experts it needs, so run one short chat before forwarding this one (the wait is
           // the same work the caller's prompt would do first, just off its critical path)
-          if (p != null && p.Loaded && p.Id == spec.Canonical) { EnsureWarm(spec.Canonical); Forward(ctx, spec.Canonical, body); return; }
+          if (Serves(p, spec)) { EnsureWarm(spec.Canonical); Forward(ctx, spec.Canonical, body); return; }
           if (!WaitCanonical(spec, Cfg.SwapTimeoutSeconds * 1000)) {
             p = ProbeNow();
-            if (p != null && p.Loaded && p.Id == spec.Canonical) { EnsureWarm(spec.Canonical); Forward(ctx, spec.Canonical, body); return; }
+            if (Serves(p, spec)) { EnsureWarm(spec.Canonical); Forward(ctx, spec.Canonical, body); return; }
             ctx.Response.Headers["Retry-After"] = "10";
             WriteJson(ctx, 503, "{\"error\":{\"code\":\"swap_timeout\",\"message\":\"model switch is still loading\"}}");
             return;

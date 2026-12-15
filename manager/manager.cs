@@ -230,6 +230,18 @@ namespace StrataManager
       return fallback != null ? fallback.Preset : "";
     }
 
+    // The 256K/512K/1M cards share one canonical engine id, so the canonical id
+    // alone does not identify the loaded model: the context is part of it. Without
+    // this check a request for the 512K card is forwarded to the already loaded
+    // 256K engine and never triggers the swap (the harness shows 512K, the engine
+    // serves 256K). A missing context (0) must not force a reload.
+    internal static bool Serves(ProbeResult p, Spec spec)
+    {
+      if (p == null || !p.Loaded || p.Id != spec.Canonical) return false;
+      if (spec.Context > 0 && p.Context > 0 && p.Context != spec.Context) return false;
+      return true;
+    }
+
     public Spec Find(string id)
     {
       Spec s;
@@ -250,7 +262,7 @@ namespace StrataManager
       return null;
     }
 
-    // waits until the engine serves this spec's canonical id, regardless of which preset won the queue.
+    // waits until the engine serves this spec's canonical id and context, regardless of which preset won the queue.
     // A newer request owns the queue: this wait must return false instead of calling
     // WaitFor() again (that used to set `wanted` back every couple of seconds).
     private bool WaitCanonical(Spec spec, int timeoutMs)
@@ -260,7 +272,7 @@ namespace StrataManager
       int start = Environment.TickCount;
       while (true) {
         ProbeResult p = ProbeNow();
-        if (p != null && p.Loaded && p.Id == spec.Canonical) return true;
+        if (Serves(p, spec)) return true;
         int rem = timeoutMs - unchecked(Environment.TickCount - start);
         if (rem <= 0) return false;
         WaitOutcome o = WaitCurrent(spec.Preset, Math.Min(rem, 2000));
@@ -418,7 +430,7 @@ namespace StrataManager
             force = forceStop; forceStop = false;
           }
           ProbeResult p = ProbeNow();
-          if (p != null && p.Loaded && !force && p.Id == spec.Canonical) {
+          if (!force && Serves(p, spec)) {
             lock (gate) {
               if (Cancelled(target)) { active = null; EndPhaseLocked(); Monitor.PulseAll(gate); continue; }
               loadedDone = target;
