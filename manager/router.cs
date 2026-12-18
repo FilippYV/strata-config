@@ -451,7 +451,8 @@ namespace StrataManager
         if (!first) sb.Append(',');
         first = false;
         sb.Append("{\"id\":\"" + Escape(s.Id) + "\",\"object\":\"model\",\"owned_by\":\"strata-manager\"");
-        sb.Append(",\"meta\":{\"n_ctx\":" + s.Context + ",\"preset\":\"" + Escape(s.Preset) + "\"}");
+        sb.Append(",\"meta\":{\"n_ctx\":" + s.Context + ",\"preset\":\"" + Escape(s.Preset) +
+          "\",\"name\":\"" + Escape(s.Name) + "\"}");
         sb.Append(",\"architecture\":{\"input_modalities\":[" + (s.Image ? "\"text\",\"image\"" : "\"text\"") + "],\"output_modalities\":[\"text\"]}");
         bool loaded = !st.CustomLoaded && st.LoadedCanonical == s.Canonical && st.LoadedDone == s.Preset;
         sb.Append(",\"status\":{\"value\":\"" + (loaded ? "loaded" : "not-loaded") + "\"}");

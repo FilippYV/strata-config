@@ -134,6 +134,78 @@ test('a model switch does not paint the old preset as RUNNING', () => {
   assert.equal(view.modelState('A', unloading), 'unload');
 });
 
+test('model cards are grouped by model, smallest context first inside each group', () => {
+  const models = [
+    { id: 'qwen4-ud-q8-512k', meta: { n_ctx: 524288, name: 'Qwen4-35B-A3B UD-Q8_K_XL 512k MTP vision-cpu (GTX 1080 Ti)' } },
+    { id: '1080ti-gyro-m-uncensored-k8v4-1m', meta: { n_ctx: 1048576, name: 'Gyro-M uncensored 1m k8v4 vision-cpu (GTX 1080 Ti only)' } },
+    { id: 'qwen4-ud-q8-128k', meta: { n_ctx: 131072, name: 'Qwen4-35B-A3B UD-Q8_K_XL 128k MTP vision-cpu (GTX 1080 Ti)' } },
+    { id: 'qwen4-fable5-q8-256k', meta: { n_ctx: 262144, name: 'Qwen4-35B-A3B Fable-5 Q8_0 256k vision-cpu (GTX 1080 Ti)' } },
+    { id: 'qwen4-ud-q8-256k', meta: { n_ctx: 262144, name: 'Qwen4-35B-A3B UD-Q8_K_XL 256k MTP vision-cpu (GTX 1080 Ti)' } },
+    { id: 'qwen4-ud-q8-1m', meta: { n_ctx: 1048576, name: 'Qwen4-35B-A3B UD-Q8_K_XL 1m MTP vision-cpu (GTX 1080 Ti)' } },
+    { id: 'qwen4-fable5-q8-128k', meta: { n_ctx: 131072, name: 'Qwen4-35B-A3B Fable-5 Q8_0 128k vision-cpu (GTX 1080 Ti)' } },
+    { id: '1080ti-gyro-m-uncensored-k8v4-256k', meta: { n_ctx: 262144, name: 'Gyro-M uncensored 256k k8v4 vision-cpu (GTX 1080 Ti only)' } },
+    { id: 'qwen4-fable5-q8-512k', meta: { n_ctx: 524288, name: 'Qwen4-35B-A3B Fable-5 Q8_0 512k vision-cpu (GTX 1080 Ti)' } },
+    { id: 'qwen4-fable5-q8-1m', meta: { n_ctx: 1048576, name: 'Qwen4-35B-A3B Fable-5 Q8_0 1m vision-cpu (GTX 1080 Ti)' } },
+    { id: '1080ti-gyro-m-uncensored-k8v4-128k', meta: { n_ctx: 131072, name: 'Gyro-M uncensored 128k k8v4 vision-cpu (GTX 1080 Ti only)' } },
+    { id: '1080ti-gyro-m-uncensored-k8v4-512k', meta: { n_ctx: 524288, name: 'Gyro-M uncensored 512k k8v4 vision-cpu (GTX 1080 Ti only)' } }
+  ];
+  const groups = view.groupModels(models);
+  assert.deepEqual(groups.map((g) => g.key),
+    ['qwen4-ud-q8', '1080ti-gyro-m-uncensored-k8v4', 'qwen4-fable5-q8']);
+  assert.deepEqual(groups[0].items.map((m) => m.id),
+    ['qwen4-ud-q8-128k', 'qwen4-ud-q8-256k', 'qwen4-ud-q8-512k', 'qwen4-ud-q8-1m']);
+  assert.deepEqual(groups[1].items.map((m) => m.id),
+    ['1080ti-gyro-m-uncensored-k8v4-128k', '1080ti-gyro-m-uncensored-k8v4-256k',
+     '1080ti-gyro-m-uncensored-k8v4-512k', '1080ti-gyro-m-uncensored-k8v4-1m']);
+  assert.deepEqual(groups[2].items.map((m) => m.id),
+    ['qwen4-fable5-q8-128k', 'qwen4-fable5-q8-256k', 'qwen4-fable5-q8-512k', 'qwen4-fable5-q8-1m']);
+  assert.equal(groups[0].title, 'Qwen4-35B-A3B UD-Q8_K_XL MTP vision-cpu (GTX 1080 Ti)');
+  assert.equal(groups[1].title, 'Gyro-M uncensored k8v4 vision-cpu (GTX 1080 Ti only)');
+  assert.equal(groups[2].title, 'Qwen4-35B-A3B Fable-5 Q8_0 vision-cpu (GTX 1080 Ti)');
+});
+
+test('model grouping handles missing names, unknown context and duplicates', () => {
+  const groups = view.groupModels([
+    null,
+    { id: 'gyro-s-256k', meta: { n_ctx: 262144 } },
+    { id: 'gyro-s-unknown' },                                   // no n_ctx
+    { id: 'gyro-s-128k', meta: { n_ctx: 131072 } },
+    { id: 'custom-model', meta: { name: 'No context here' } },
+    { id: 'gyro-s-256k', meta: { n_ctx: 262144 } }              // duplicate id stays in the list
+  ]);
+  assert.deepEqual(groups.map((g) => g.key), ['gyro-s', 'gyro-s-unknown', 'custom-model']);
+  assert.deepEqual(groups[0].items.map((m) => m.id), ['gyro-s-128k', 'gyro-s-256k', 'gyro-s-256k']);
+  assert.equal(groups[0].title, 'gyro-s', 'without meta.name the model key is the title');
+  assert.equal(groups[2].items[0].id, 'custom-model');
+  assert.deepEqual(view.groupModels([]), []);
+  assert.deepEqual(view.groupModels(null), []);
+});
+
+test('modelBaseId strips only a trailing context token; ctxLabel formats contexts', () => {
+  assert.equal(view.modelBaseId('qwen4-ud-q8-256k'), 'qwen4-ud-q8');
+  assert.equal(view.modelBaseId('qwen4-fable5-q8-1m'), 'qwen4-fable5-q8');
+  assert.equal(view.modelBaseId('1080ti-gyro-m-uncensored-k8v4-128k'), '1080ti-gyro-m-uncensored-k8v4');
+  assert.equal(view.modelBaseId('qwen4-fable5-Q8-512K'), 'qwen4-fable5-Q8');
+  assert.equal(view.modelBaseId('k8v4-model'), 'k8v4-model');
+  assert.equal(view.modelBaseId('qwen4-ud-q8_0'), 'qwen4-ud-q8_0');
+  assert.equal(view.ctxLabel(131072), '128K');
+  assert.equal(view.ctxLabel(262144), '256K');
+  assert.equal(view.ctxLabel(524288), '512K');
+  assert.equal(view.ctxLabel(1048576), '1M');
+  assert.equal(view.ctxLabel(0), '—');
+  assert.equal(view.ctxLabel(2048), '2K');
+});
+
+test('dashboard renders model groups from the shared view-model', () => {
+  const html = fs.readFileSync(path.join(__dirname, '..', 'dashboard.html'), 'utf8');
+  assert.match(html, /DashboardView\.groupModels\(models\)/);
+  assert.match(html, /DashboardView\.ctxLabel\(ctx\)/);
+  assert.doesNotMatch(html, /const order = \["256K","512K","1M"\]/);
+  const router = fs.readFileSync(path.join(__dirname, '..', 'router.cs'), 'utf8');
+  assert.match(router, /\\"meta\\":\{\\"n_ctx\\":/);
+  assert.match(router, /\\"name\\":\\"" \+ Escape\(s\.Name\)/);
+});
+
 test('dashboard remembers the remote key per browser origin and saves on Enter', () => {
   const html = fs.readFileSync(path.join(__dirname, '..', 'dashboard.html'), 'utf8');
   assert.match(html, /localStorage\.getItem\("strata_key"\)/);

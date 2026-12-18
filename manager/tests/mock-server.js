@@ -75,9 +75,10 @@ function models() {
   return {
     object: 'list',
     data: [
-      { id: '1080ti-gyro-s-k8v4-256k', object: 'model', meta: { n_ctx: 262144, preset: '1080ti-gyro-s-k8v4-256k' }, architecture: { input_modalities: ['text', 'image'] } },
-      { id: PRESET, object: 'model', meta: { n_ctx: 524288, preset: PRESET }, architecture: { input_modalities: ['text', 'image'] } },
-      { id: '1080ti-gyro-m-uncensored-k8v4-1m', object: 'model', meta: { n_ctx: 1048576, preset: '1080ti-gyro-m-uncensored-k8v4-1m' }, architecture: { input_modalities: ['text', 'image'] } }
+      { id: '1080ti-gyro-s-k8v4-256k', object: 'model', meta: { n_ctx: 262144, preset: '1080ti-gyro-s-k8v4-256k', name: 'Gyro-S uncensored 256k k8v4 vision-cpu (GTX 1080 Ti only)' }, architecture: { input_modalities: ['text', 'image'] } },
+      { id: PRESET, object: 'model', meta: { n_ctx: 524288, preset: PRESET, name: 'Qwen4-35B-A3B UD-Q8_K_XL 512k MTP vision-cpu (GTX 1080 Ti)' }, architecture: { input_modalities: ['text', 'image'] } },
+      { id: '1080ti-gyro-m-uncensored-k8v4-1m', object: 'model', meta: { n_ctx: 1048576, preset: '1080ti-gyro-m-uncensored-k8v4-1m', name: 'Gyro-M uncensored 1m k8v4 vision-cpu (GTX 1080 Ti only)' }, architecture: { input_modalities: ['text', 'image'] } },
+      { id: 'qwen4-ud-q8-256k', object: 'model', meta: { n_ctx: 262144, preset: 'qwen4-ud-q8-256k', name: 'Qwen4-35B-A3B UD-Q8_K_XL 256k MTP vision-cpu (GTX 1080 Ti)' }, architecture: { input_modalities: ['text', 'image'] } }
     ]
   };
 }

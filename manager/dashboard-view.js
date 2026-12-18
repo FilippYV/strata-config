@@ -165,6 +165,83 @@
     return s.wanted && s.wanted !== s.loaded_preset && s.wanted !== current ? 1 : 0;
   }
 
+  // ---- model cards: group by model, smallest context first -----------------
+
+  // "qwen4-ud-q8-256k" -> "qwen4-ud-q8"; "1080ti-gyro-m-uncensored-k8v4-1m" ->
+  // "1080ti-gyro-m-uncensored-k8v4". Only a trailing context token is removed,
+  // so quant names like k8v4 / q8_0 stay part of the model key.
+  function modelBaseId(id) {
+    var s = String(id == null ? "" : id);
+    var base = s.replace(/-(?:\d+(?:\.\d+)?[km])$/i, "");
+    return base || s;
+  }
+
+  // Group title from the manager's model name with the context token removed:
+  // "Gyro-M uncensored 256k k8v4 vision-cpu (GTX 1080 Ti only)" ->
+  // "Gyro-M uncensored k8v4 vision-cpu (GTX 1080 Ti only)".
+  function modelGroupTitle(name, key) {
+    var raw = String(name == null ? "" : name);
+    if (!raw.trim()) return String(key || "");
+    var t = raw
+      .replace(/\b\d+(?:\.\d+)?[km]\b/gi, " ")
+      .replace(/\s+/g, " ")
+      .replace(/\s+([,;)])/g, "$1")
+      .replace(/\(\s*\)/g, "")
+      .trim();
+    return t || String(key || "");
+  }
+
+  // [{key, title, items}] — one group per model, items sorted by n_ctx ascending
+  // (128K, 256K, 512K, 1M); models without a context go last.
+  function groupModels(models) {
+    var list = Array.isArray(models) ? models : [];
+    var map = {};
+    var order = [];
+    for (var i = 0; i < list.length; i++) {
+      var m = list[i];
+      if (!m || !m.id) continue;
+      var meta = m.meta || {};
+      var key = modelBaseId(m.id);
+      var g = map[key];
+      if (!g) {
+        g = { key: key, title: "", items: [] };
+        map[key] = g;
+        order.push(key);
+      }
+      var title = meta.name ? modelGroupTitle(meta.name, key) : "";
+      if (title && (!g.title || g.title === g.key)) g.title = title;
+      g.items.push(m);
+    }
+    var out = [];
+    for (var j = 0; j < order.length; j++) {
+      var grp = map[order[j]];
+      if (!grp.title) grp.title = grp.key;
+      grp.items.sort(function (a, b) {
+        var ca = Number(a.meta && a.meta.n_ctx) || 0;
+        var cb = Number(b.meta && b.meta.n_ctx) || 0;
+        if (ca !== cb) {
+          if (ca === 0) return 1;
+          if (cb === 0) return -1;
+          return ca - cb;
+        }
+        var ia = String(a.id || "");
+        var ib = String(b.id || "");
+        return ia < ib ? -1 : ia > ib ? 1 : 0;
+      });
+      out.push(grp);
+    }
+    return out;
+  }
+
+  // Compact context label for a model card: 131072 -> "128K", 1048576 -> "1M".
+  function ctxLabel(tokens) {
+    var n = Number(tokens) || 0;
+    if (n <= 0) return "—";
+    if (n >= 1048576 && n % 1048576 === 0) return (n / 1048576) + "M";
+    if (n >= 1024) return Math.round(n / 1024) + "K";
+    return String(n);
+  }
+
   return {
     phaseOf: phaseOf,
     presetOf: presetOf,
@@ -175,6 +252,10 @@
     hero: hero,
     modelState: modelState,
     queueCount: queueCount,
-    ctxText: ctxText
+    ctxText: ctxText,
+    modelBaseId: modelBaseId,
+    modelGroupTitle: modelGroupTitle,
+    groupModels: groupModels,
+    ctxLabel: ctxLabel
   };
 });

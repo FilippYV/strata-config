@@ -776,53 +776,36 @@ function renderMonitor(m, eng, live, hw, hs, tot){
   document.getElementById("ccPR").textContent = (cc.parks != null) ? (cc.parks + " / " + cc.restores) : "—";
 }
 
-function famOf(id){
-  if (id.indexOf("fable") >= 0) return "Qwen4 · Fable-5";
-  if (id.indexOf("qwen4") >= 0) return "Qwen4";
-  if (id.indexOf("gyro-m") >= 0) return "Gyro-M";
-  if (id.indexOf("gyro-s") >= 0) return "Gyro-S";
-  return id;
-}
-function ctxKey(tokens){
-  const ctx = Number(tokens) || 0;
-  if (ctx >= 1048576) return "1M";
-  if (ctx >= 524288) return "512K";
-  if (ctx >= 262144) return "256K";
-  if (ctx >= 131072) return "128K";
-  return "≤128K";
-}
 function renderModels(){
-  if (!models.length) { document.getElementById("modelGroups").innerHTML = ""; return; }
+  const groups = DashboardView.groupModels(models);
+  if (!groups.length) { document.getElementById("modelGroups").innerHTML = ""; return; }
   const s = state || {};
-  const groups = {};
-  for (const m of models) {
-    const key = ctxKey(m.meta && m.meta.n_ctx);
-    (groups[key] = groups[key] || []).push(m);
-  }
-  const order = ["128K","256K","512K","1M","≤128K"];
   let html = "";
-  for (const key of order) {
-    if (!groups[key]) continue;
-    html += '<div class="sec"><h2>' + key + '</h2><span class="count">' + groups[key].length + ' мод.</span></div>';
+  for (const g of groups) {
+    html += '<div class="sec"><h2 title="' + esc(g.key) + '">' + esc(g.title) + '</h2>'
+      + '<span class="count">' + g.items.length + ' вар.</span></div>';
     html += '<div class="grid models">';
-    for (const m of groups[key]) {
+    for (const m of g.items) {
       const id = m.id;
       const st = DashboardView.modelState(id, s);
       const loaded = st === "run";
       const busy = st === "load" || st === "unload";
       const canImg = !!(m.architecture && (m.architecture.input_modalities||[]).indexOf("image") >= 0);
       const sel = selected === id;
+      const ctx = (m.meta && m.meta.n_ctx) || 0;
+      const ctxText = DashboardView.ctxLabel(ctx);
+      const fullName = (m.meta && m.meta.name) || id;
       const badge = st === "run" ? "RUNNING" : st === "load" ? "загрузка" : st === "unload" ? "выгрузка" : "idle";
       const btn = st === "run" ? "Запущена" : st === "load" ? "Загружается" : st === "unload" ? "Выгружается" : "▶ Start";
-      html += '<div class="model ' + (loaded?'loaded ':'') + (busy?st+' ':'') + (sel?'sel ':'') + '" onclick="pick(\'' + id + '\')">'
-        + '<div class="row"><span class="name">' + famOf(id) + '</span><span class="chip">' + key + '</span>'
+      html += '<div class="model ' + (loaded?'loaded ':'') + (busy?st+' ':'') + (sel?'sel ':'') + '" title="' + esc(fullName) + '" onclick="pick(\'' + id + '\')">'
+        + '<div class="row"><span class="name">' + esc(ctxText) + '</span>'
         + (canImg ? '<span class="chip">vision</span>' : '')
         + '<span style="flex:1"></span>'
         + '<span class="badge ' + st + '">' + badge + '</span></div>'
-        + '<div class="canon">' + id + '</div>'
+        + '<div class="canon">' + esc(id) + '</div>'
         + '<div class="foot">'
         + '<button class="btn ' + (loaded||busy?'':'primary') + ' small" ' + (loaded||busy?'disabled':'') + ' onclick="startModel(\'' + id + '\', event)">' + btn + '</button>'
-        + (m.meta && m.meta.preset ? '<span class="canon">' + m.meta.preset + '</span>' : '')
+        + (m.meta && m.meta.preset ? '<span class="canon">' + esc(m.meta.preset) + '</span>' : '')
         + '</div></div>';
     }
     html += '</div>';
