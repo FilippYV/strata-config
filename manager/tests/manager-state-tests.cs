@@ -44,6 +44,7 @@ internal static class ManagerStateTests
     Run("LogLine survives concurrent writers", LogLineStress);
     Run("dashboard assets bypass remote auth, data paths do not", DashboardAssetsExempt);
     Run("harness JSON carries the live groups, models and key slot", HarnessJsonCarriesConfig);
+    Run("own build keeps its save-preset name, official cards still drop it", OwnBuildKeepsPresetName);
     Run("canonical + context picks the right 256K/512K variant", CanonicalContextMatch);
     Run("512K request is not served by a loaded 256K engine", LoadedContextIdentity);
     Run("probe treats a running unloaded engine as present", ProbeUnloadedEngine);
@@ -242,6 +243,43 @@ internal static class ManagerStateTests
     Assert(Json.Bool(d, "swap_running", false), "swap_running must be true while unloading");
     Assert(Json.Bool(d, "stop_pending", false), "stop_pending is not reported");
     Assert(Json.Str(d, "active", "x") == "", "active is a loading-only field");
+  }
+
+  // Strata 0.1.78 names a saved launch after the base model and context unless
+  // --save-preset names it; an official build and its fine-tune at the same
+  // context would otherwise share launch/<model>-<ctx>.json and refuse each other.
+  // Own builds (--custom-label) therefore keep --save-preset; official cards drop it.
+  private static void OwnBuildKeepsPresetName()
+  {
+    Manager m = NewManager();
+    Spec own = Spec("qwen4-fable5-q8-256k", "qwen4-35b-a3b-custom-fable-5-q8-0");
+    own.Launch = new List<string> {
+      "--save-preset", "qwen4-fable5-q8-256k", "--family", "qwen4-35b-a3b", "--model", "UD-Q8_K_XL",
+      "--model-path", @"C:\strata\models\qwen4-35b-a3b-fable5-q8_0\Qwen4-35B-A3B-Fable-5-Coding-Distilled-GGUF-Q8_0.gguf",
+      "--custom-label", "Fable-5 Q8_0", "--data-dir", @"C:\strata-models", "--context", "256k",
+      "--vision", "cpu", "--drafting", "mtp", "--gpu", "0",
+      "--set", "vram-reserve-mib=512", "--set", "kv-resident=16384",
+      "--access", "lan", "--port", "8080", "--api-key-env", "STRATA_SERVER_KEY", "--restart", "--yes", "--no-tui"
+    };
+    string a = m.Eng.BuildArgs(own, false);
+    Assert(a.Contains("--save-preset qwen4-fable5-q8-256k"), "own build must keep its save-preset name: " + a);
+    Assert(a.Contains("--custom-label") && a.Contains("Fable-5 Q8_0"), "custom label must be passed: " + a);
+    Assert(a.Contains("--model-path"), "model path must be passed: " + a);
+    // BuildArgs appends its own --yes --no-tui --restart; the card's copies must be
+    // dropped, so each appears exactly once in the final command line.
+    Assert(a.Split(new string[] { "--restart" }, StringSplitOptions.None).Length == 2
+      && a.Split(new string[] { " --yes " }, StringSplitOptions.None).Length == 2
+      && a.Split(new string[] { "--no-tui" }, StringSplitOptions.None).Length == 2,
+      "card yes/no-tui/restart flags must be dropped, manager tail kept once: " + a);
+    Assert(!a.Contains("--save-preset qwen4-ud-q8-512k"), "the default preset name must not leak in: " + a);
+    Assert(a.Contains(" --port " + m.Cfg.EnginePort), "engine port must be the manager's: " + a);
+    Assert(a.Contains(" --access " + m.Cfg.EngineAccess), "engine access must be the manager's: " + a);
+
+    Spec official = Spec("qwen4-ud-q8-512k", "qwen4-35b-a3b-ud-q8_k_xl");
+    official.Launch = new List<string> { "--save-preset", "qwen4-ud-q8-512k", "--family", "qwen4-35b-a3b", "--model", "UD-Q8_K_XL", "--access", "lan", "--port", "8080" };
+    string b = m.Eng.BuildArgs(official, false);
+    Assert(!b.Contains("--save-preset") && !b.Contains("qwen4-ud-q8-512k"), "official card must still drop --save-preset: " + b);
+    Assert(b.Contains("--family qwen4-35b-a3b"), "family must stay: " + b);
   }
 
   // regression: a remote browser loads /dash and /dashboard-view.js without the key

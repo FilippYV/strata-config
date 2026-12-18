@@ -243,6 +243,15 @@ namespace StrataManager
     {
       List<string> kept = new List<string>();
       List<string> src = spec.Launch;
+      // Own builds (--custom-label): Strata 0.1.78 names the saved launch after the
+      // base model and context unless --save-preset names it (its --name hint does
+      // not exist in 0.1.78). An official build and its fine-tune at the same
+      // context would collide on launch/<model>-<ctx>.json and refuse each other,
+      // so own builds keep the card's --save-preset; official cards still drop it.
+      bool ownBuild = false;
+      foreach (string t in src) {
+        if (string.Equals(t, "--custom-label", StringComparison.OrdinalIgnoreCase)) { ownBuild = true; break; }
+      }
       HashSet<string> valueFlags = new HashSet<string>(StringComparer.OrdinalIgnoreCase) {
         "--port", "--access", "--save-preset", "--preset", "--output", "--plan", "--feed"
       };
@@ -254,7 +263,8 @@ namespace StrataManager
         if (t == "%*") continue;
         int eq = t.IndexOf('=');
         string flag = eq > 0 ? t.Substring(0, eq) : t;
-        if (valueFlags.Contains(flag)) { if (eq < 0) i++; continue; }
+        bool keepSavePreset = ownBuild && string.Equals(flag, "--save-preset", StringComparison.OrdinalIgnoreCase);
+        if (valueFlags.Contains(flag) && !keepSavePreset) { if (eq < 0) i++; continue; }
         if (dropFlags.Contains(flag)) continue;
         kept.Add(t);
       }
