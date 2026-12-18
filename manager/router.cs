@@ -60,6 +60,8 @@ namespace StrataManager
       if (path.StartsWith("/manager/")) { HandleApi(ctx, path); return; }
       if (path == "/dash" || path == "/dash/") { ServeDashboard(ctx); return; }
       if (path == "/dashboard-view.js") { ServeDashboardAsset(ctx, "dashboard-view.js", "text/javascript"); return; }
+      if (path == "/harness" || path == "/harness/") { ServeDashboardAsset(ctx, "harness.html", "text/html"); return; }
+      if (path == "/harness-view.js") { ServeDashboardAsset(ctx, "harness-view.js", "text/javascript"); return; }
       if (path == "/settings" || path == "/config" || path == "/health") {
         // the engine's own settings endpoints: the dashboard edits sampling defaults
         // through them, and the engine's web UI expects them on the same origin too.
@@ -114,13 +116,15 @@ namespace StrataManager
     // Everything with data (state, catalog, metrics) stays behind the auth check.
     internal static bool IsDashboardAsset(string path)
     {
-      return path == "/dash" || path == "/dash/" || path == "/dashboard-view.js";
+      return path == "/dash" || path == "/dash/" || path == "/dashboard-view.js"
+        || path == "/harness" || path == "/harness/" || path == "/harness-view.js";
     }
 
     private void HandleApi(HttpListenerContext ctx, string path)
     {
       string q = ctx.Request.Url.Query;
       if (path == "/manager/state") { WriteJson(ctx, 200, StateJson()); return; }
+      if (path == "/manager/harness") { WriteJson(ctx, 200, HarnessJson()); return; }
       if (path == "/manager/sampling") {
         // the dashboard's last Chat settings, kept across restarts and browsers
         string file = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "sampling.json");
@@ -454,6 +458,42 @@ namespace StrataManager
         sb.Append('}');
       }
       sb.Append("]}");
+      return sb.ToString();
+    }
+
+    // Data for the /harness page: the live groups and models plus the engine key, so the
+    // page can build a ready-to-paste OpenCode provider snippet and instructions. This is
+    // a data endpoint (not a static asset), so remote callers must already present the key.
+    private string HarnessJson()
+    {
+      string key = Eng.ApiKey;
+      if (string.IsNullOrEmpty(key)) { Eng.ReloadKey(); key = Eng.ApiKey; }
+      StringBuilder sb = new StringBuilder();
+      lock (gate) {
+        sb.Append("{\"ok\":true,\"public_port\":" + Cfg.PublicPort);
+        sb.Append(",\"base_url\":\"http://localhost:" + Cfg.PublicPort + "/v1\"");
+        sb.Append(",\"api_key\":\"" + Escape(key ?? "") + "\"");
+        sb.Append(",\"groups\":[");
+        for (int i = 0; i < Groups.Count; i++) {
+          Group g = Groups[i];
+          if (i > 0) sb.Append(',');
+          sb.Append("{\"name\":\"" + Escape(g.Name) + "\",\"default\":\"" + Escape(g.Default) + "\",\"items\":[");
+          for (int j = 0; j < g.Items.Count; j++) {
+            if (j > 0) sb.Append(',');
+            sb.Append("\"" + Escape(g.Items[j].Id) + "\"");
+          }
+          sb.Append("]}");
+        }
+        sb.Append("],\"models\":[");
+        for (int i = 0; i < Specs.Count; i++) {
+          Spec s = Specs[i];
+          if (i > 0) sb.Append(',');
+          sb.Append("{\"id\":\"" + Escape(s.Id) + "\",\"preset\":\"" + Escape(s.Preset) +
+            "\",\"canonical\":\"" + Escape(s.Canonical) + "\",\"name\":\"" + Escape(s.Name) +
+            "\",\"context\":" + s.Context + ",\"image\":" + (s.Image ? "true" : "false") + "}");
+        }
+        sb.Append("]}");
+      }
       return sb.ToString();
     }
 

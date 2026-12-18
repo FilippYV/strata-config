@@ -330,7 +330,12 @@
     <div class="setfoot"><span id="idleStatus" style="font-size:12px;color:var(--muted)"></span></div>
   </div>
 
-  <div class="sec"><h2>Модели</h2><span class="count" id="modelCount">—</span></div>
+  <div class="sec">
+    <h2>Модели</h2><span class="count" id="modelCount">—</span>
+    <span class="spacer"></span>
+    <a class="btn small primary" href="/harness" style="text-decoration:none"
+       title="Выбрать модели галочками и скопировать JSON + инструкцию для OpenCode">Импортировать в Harness (OpenCode) →</a>
+  </div>
   <div id="modelGroups"></div>
 
   <div class="sec"><h2>Журнал</h2><span class="count">swaps.log</span></div>
@@ -772,21 +777,29 @@ function renderMonitor(m, eng, live, hw, hs, tot){
 }
 
 function famOf(id){
+  if (id.indexOf("fable") >= 0) return "Qwen4 · Fable-5";
   if (id.indexOf("qwen4") >= 0) return "Qwen4";
   if (id.indexOf("gyro-m") >= 0) return "Gyro-M";
   if (id.indexOf("gyro-s") >= 0) return "Gyro-S";
   return id;
+}
+function ctxKey(tokens){
+  const ctx = Number(tokens) || 0;
+  if (ctx >= 1048576) return "1M";
+  if (ctx >= 524288) return "512K";
+  if (ctx >= 262144) return "256K";
+  if (ctx >= 131072) return "128K";
+  return "≤128K";
 }
 function renderModels(){
   if (!models.length) { document.getElementById("modelGroups").innerHTML = ""; return; }
   const s = state || {};
   const groups = {};
   for (const m of models) {
-    const ctx = (m.meta && m.meta.n_ctx) || 0;
-    const key = ctx >= 1048576 ? "1M" : ctx >= 524288 ? "512K" : "256K";
+    const key = ctxKey(m.meta && m.meta.n_ctx);
     (groups[key] = groups[key] || []).push(m);
   }
-  const order = ["256K","512K","1M"];
+  const order = ["128K","256K","512K","1M","≤128K"];
   let html = "";
   for (const key of order) {
     if (!groups[key]) continue;

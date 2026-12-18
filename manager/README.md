@@ -68,6 +68,23 @@ curl -X POST http://127.0.0.1:8080/manager/stop
 Встроенная панель: `http://127.0.0.1:8080/dash/`.
 Внешняя панель Monitor: `dashboard\server.py` на порту 8090 (см. `dashboard\README.md`).
 
+## Страница `/harness`: добавить модели в opencode
+
+В секции **Модели** на `/dash` есть кнопка «Импортировать в Harness (OpenCode) →» —
+она открывает `http://127.0.0.1:8080/harness/`. На странице выбирается группа
+моделей, галочками отмечаются нужные модели, и собираются два блока с кнопками
+«Скопировать»:
+
+- JSON провайдера `strata_engine` для `opencode.json` (ключи — псевдо-id менеджера,
+  `baseURL` — `http://localhost:8080/v1`, capability/limit/variants по каждой модели);
+- самодостаточная инструкция по добавлению отмеченных моделей в opencode (JSON уже
+  внутри неё) — её можно отдать агенту или выполнить вручную.
+
+Данные страница берёт из `GET /manager/harness` (группы, модели, ключ движка; как и
+остальные данные, для не-loopback нужен `Authorization: Bearer <ключ>`). Если модели
+или группы изменились в менеджере, нажмите **Reload config** на `/dash` и обновите
+страницу.
+
 ## Ограничения
 
 - Код рассчитан на семейство Gyro: канонические имена собираются как
@@ -78,7 +95,8 @@ curl -X POST http://127.0.0.1:8080/manager/stop
   на обычной карте оставьте их пустыми.
 - Закрытие менеджера не останавливает движок (keep-warm): выгружайте модель через Stop
   или `strata launch --stop`.
-- `manager.exe` привязан к своей папке: `router.json`, `dashboard.html` и
-  `dashboard-view.js` должны лежать рядом с exe.
-- Тесты: `manager\test.bat` (Node + C# + интеграционный тест с фейковым `strata`,
-  без GPU и реальной модели).
+- `manager.exe` привязан к своей папке: `router.json`, `dashboard.html`,
+  `dashboard-view.js`, `harness.html` и `harness-view.js` должны лежать рядом с exe.
+- Тесты: `manager\test.bat` (Node: `dashboard-view` и `harness-view`, C#: состояния
+  менеджера и `/manager/harness`, интеграционный тест с фейковым `strata` — без GPU
+  и реальной модели).

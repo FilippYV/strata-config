@@ -67,6 +67,8 @@ test('manager loads and unloads a fake model without the status tick aborting it
     fs.copyFileSync(MANAGER_EXE, path.join(dir, 'manager.exe'));
     fs.copyFileSync(path.join(__dirname, 'fake_strata.py'), path.join(dir, 'fake_strata.py'));
     fs.copyFileSync(path.join(__dirname, 'fake_engine.py'), path.join(dir, 'fake_engine.py'));
+    fs.copyFileSync(path.join(ROOT, 'harness.html'), path.join(dir, 'harness.html'));
+    fs.copyFileSync(path.join(ROOT, 'harness-view.js'), path.join(dir, 'harness-view.js'));
     fs.writeFileSync(path.join(dir, 'fake_strata.cmd'),
       '@echo off\r\npython "%~dp0fake_strata.py" %*\r\n', 'utf8');
 
@@ -109,6 +111,26 @@ test('manager loads and unloads a fake model without the status tick aborting it
     const idle = await waitState(base, (s) => s.ok === true, 15000, 'manager start');
     assert.equal(idle.phase, '');
     assert.equal(idle.swap_running, false);
+
+    // /harness shell and script load without a key; the data endpoint returns the
+    // live group with the model and needs no key on loopback
+    const harnessPage = await fetch(base + '/harness');
+    assert.equal(harnessPage.status, 200);
+    assert.match(await harnessPage.text(), /HarnessView\.buildProviderJson/);
+    const harnessJs = await fetch(base + '/harness-view.js');
+    assert.equal(harnessJs.status, 200);
+    const harness = await fetchJson(base + '/manager/harness');
+    assert.equal(harness.ok, true);
+    assert.equal(harness.public_port, publicPort);
+    assert.equal(harness.base_url, 'http://localhost:' + publicPort + '/v1');
+    assert.equal(typeof harness.api_key, 'string');
+    assert.equal(harness.groups.length, 1);
+    assert.equal(harness.groups[0].name, 'All');
+    assert.deepEqual(harness.groups[0].items, ['fake']);
+    assert.equal(harness.models.length, 1);
+    assert.equal(harness.models[0].id, 'fake');
+    assert.equal(harness.models[0].context, 1024);
+    assert.equal(harness.models[0].image, false);
 
     await fetchJson(base + '/manager/start?model=fake');
 

@@ -8,6 +8,8 @@ if not exist "%CSC%" echo [!] csc.exe not found at "%CSC%". & exit /b 1
 echo [1/3] dashboard view-model
 node --test "%~dp0tests\dashboard-view.test.js"
 if errorlevel 1 exit /b 1
+node --test "%~dp0tests\harness-view.test.js"
+if errorlevel 1 exit /b 1
 
 echo.
 echo [2/3] manager transition state

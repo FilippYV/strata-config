@@ -43,6 +43,7 @@ internal static class ManagerStateTests
     Run("stop reports a still-running engine instead of raw JSON", StopStillRunning);
     Run("LogLine survives concurrent writers", LogLineStress);
     Run("dashboard assets bypass remote auth, data paths do not", DashboardAssetsExempt);
+    Run("harness JSON carries the live groups, models and key slot", HarnessJsonCarriesConfig);
     Run("canonical + context picks the right 256K/512K variant", CanonicalContextMatch);
     Run("512K request is not served by a loaded 256K engine", LoadedContextIdentity);
     Run("probe treats a running unloaded engine as present", ProbeUnloadedEngine);
@@ -251,9 +252,69 @@ internal static class ManagerStateTests
     Assert(Manager.IsDashboardAsset("/dash"), "/dash must be public");
     Assert(Manager.IsDashboardAsset("/dash/"), "/dash/ must be public");
     Assert(Manager.IsDashboardAsset("/dashboard-view.js"), "/dashboard-view.js must be public");
+    Assert(Manager.IsDashboardAsset("/harness"), "/harness must be public");
+    Assert(Manager.IsDashboardAsset("/harness/"), "/harness/ must be public");
+    Assert(Manager.IsDashboardAsset("/harness-view.js"), "/harness-view.js must be public");
     Assert(!Manager.IsDashboardAsset("/manager/state"), "state must stay behind auth");
+    Assert(!Manager.IsDashboardAsset("/manager/harness"), "harness data must stay behind auth");
     Assert(!Manager.IsDashboardAsset("/v1/models"), "the catalog must stay behind auth");
     Assert(!Manager.IsDashboardAsset("/metrics"), "metrics must stay behind auth");
+  }
+
+  // the /harness page is built from /manager/harness: it must carry the live
+  // groups, each model's name/context/image flags and a key slot, and only the
+  // models listed in a group are offered for that group.
+  private static void HarnessJsonCarriesConfig()
+  {
+    string dir = NewTempDir();
+    Config c = new Config();
+    c.ManagerDir = dir;
+    c.SourcePath = Path.Combine(dir, "router.json");
+    c.GroupsFile = Path.Combine(dir, "groups.json");
+    c.LogFile = Path.Combine(dir, "swaps.log");
+    c.WorkDir = dir;
+    c.StrataCmd = Path.Combine(dir, "no-such-strata.cmd");
+    Spec a = Spec("qwen4-ud-q8-256k", "qwen4-35b-a3b-ud-q8_k_xl");
+    a.Name = "Qwen4 256k";
+    a.Context = 262144;
+    a.Image = true;
+    Spec b = Spec("gyro-m-256k", "qwen3.8-flash-next-gyro-gyro-m");
+    b.Name = "Gyro-M 256k";
+    b.Context = 262144;
+    b.Image = false;
+    c.Models.Add(a);
+    c.Models.Add(b);
+    File.WriteAllText(c.GroupsFile,
+      "{\"groups\":[{\"name\":\"1080 Ti\",\"default\":\"qwen4-ud-q8-256k\",\"items\":[\"qwen4-ud-q8-256k\",\"gyro-m-256k\"]}]}");
+    Manager m = new Manager(c);
+
+    MethodInfo mi = typeof(Manager).GetMethod("HarnessJson", BindingFlags.NonPublic | BindingFlags.Instance);
+    if (mi == null) throw new Exception("missing HarnessJson");
+    Dictionary<string, object> d = Json.Parse((string)mi.Invoke(m, null));
+    Assert(Json.Bool(d, "ok", false), "ok must be true");
+    Assert(Json.Int(d, "public_port", 0) == 8080, "public_port is missing");
+    Assert(Json.Str(d, "base_url", "") == "http://localhost:8080/v1", "base_url is wrong: " + Json.Str(d, "base_url", ""));
+    Assert(Json.Get(d, "api_key") is string, "api_key slot must be present (even when empty)");
+
+    List<object> groups = Json.List(Json.Get(d, "groups"));
+    Assert(groups != null && groups.Count == 1, "one group expected");
+    Dictionary<string, object> g = Json.Dict(groups[0]);
+    Assert(Json.Str(g, "name", "") == "1080 Ti", "group name is wrong");
+    Assert(Json.Str(g, "default", "") == "qwen4-ud-q8-256k", "group default is wrong");
+    List<object> items = Json.List(Json.Get(g, "items"));
+    Assert(items != null && items.Count == 2 && Convert.ToString(items[0]) == "qwen4-ud-q8-256k"
+      && Convert.ToString(items[1]) == "gyro-m-256k", "group items are wrong");
+
+    List<object> models = Json.List(Json.Get(d, "models"));
+    Assert(models != null && models.Count == 2, "two models expected");
+    Dictionary<string, object> m0 = Json.Dict(models[0]);
+    Assert(Json.Str(m0, "id", "") == "qwen4-ud-q8-256k", "model id is wrong");
+    Assert(Json.Str(m0, "name", "") == "Qwen4 256k", "model name is wrong");
+    Assert(Json.Str(m0, "canonical", "") == "qwen4-35b-a3b-ud-q8_k_xl", "canonical is wrong");
+    Assert(Json.Int(m0, "context", 0) == 262144, "context is wrong");
+    Assert(Json.Bool(m0, "image", false), "image flag is wrong");
+    Dictionary<string, object> m1 = Json.Dict(models[1]);
+    Assert(Json.Bool(m1, "image", true) == false, "text-only image flag is wrong");
   }
 
   // the 256K/512K/1M cards share one canonical id: the context from /v1/models

@@ -121,6 +121,25 @@ const server = http.createServer((req, res) => {
     send(res, 200, 'text/javascript', fs.readFileSync(path.join(ROOT, 'dashboard-view.js')));
     return;
   }
+  if (url.pathname === '/harness' || url.pathname === '/harness/') {
+    send(res, 200, 'text/html', fs.readFileSync(path.join(ROOT, 'harness.html')));
+    return;
+  }
+  if (url.pathname === '/harness-view.js') {
+    send(res, 200, 'text/javascript', fs.readFileSync(path.join(ROOT, 'harness-view.js')));
+    return;
+  }
+  if (url.pathname === '/manager/harness') {
+    json(res, {
+      ok: true, public_port: 8080, base_url: 'http://localhost:8080/v1', api_key: 'sk-strata-mock',
+      groups: [{ name: '1080 Ti', default: PRESET, items: [PRESET, '1080ti-gyro-m-uncensored-k8v4-1m'] }],
+      models: [
+        { id: PRESET, preset: PRESET, canonical: CANON, name: 'Qwen4 512k', context: 524288, image: true },
+        { id: '1080ti-gyro-m-uncensored-k8v4-1m', preset: '1080ti-gyro-m-uncensored-k8v4-1m', canonical: 'qwen3.8-flash-next-gyro-gyro-m', name: 'Gyro-M 1M', context: 1048576, image: true }
+      ]
+    });
+    return;
+  }
   if (url.pathname === '/manager/state') { json(res, stateFor(current)); return; }
   if (url.pathname === '/v1/models') { json(res, models()); return; }
   if (url.pathname === '/metrics') { json(res, metrics()); return; }

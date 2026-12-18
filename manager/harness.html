@@ -1,0 +1,391 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Strata Manager · Harness</title>
+<style>
+  :root{
+    --bg:#12121a; --card:#1b1b24; --card2:#222230; --border:#2a2a36;
+    --fg:#e8eaf2; --muted:#8a8fa3; --accent:#2ecc71; --warn:#e2a645; --err:#e4655a;
+    --blue:#4aa3ff; --chip:#2c2c3c;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.4 "Segoe UI",system-ui,sans-serif}
+  .wrap{max-width:1320px;margin:0 auto;padding:16px}
+  .top{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:14px}
+  .logo{font-size:20px;font-weight:700;letter-spacing:.3px}
+  .pill{display:inline-flex;align-items:center;gap:7px;padding:5px 11px;border-radius:999px;
+        font-size:12px;font-weight:600;border:1px solid var(--border);background:var(--card)}
+  .spacer{flex:1}
+  .btn{border:1px solid var(--border);background:var(--card2);color:var(--fg);border-radius:9px;
+       padding:9px 15px;font-size:13px;font-weight:600;cursor:pointer;transition:.12s;
+       text-decoration:none;display:inline-flex;align-items:center;gap:6px}
+  .btn:hover{background:#2e2e40}
+  .btn.primary{background:#235c3a;border-color:#2e7a4d;color:#d8ffe8}
+  .btn.primary:hover{background:#2a6f46}
+  .btn.ghost{background:transparent}
+  .btn.small{padding:6px 11px;font-size:12px}
+  .btn:disabled{opacity:.45;cursor:not-allowed}
+  .keybar{display:none;gap:8px;align-items:center;background:#2a2320;border:1px solid var(--warn);
+          border-radius:9px;padding:7px 10px;font-size:12px}
+  .keybar input{background:#1b1b24;border:1px solid var(--border);color:var(--fg);
+                border-radius:7px;padding:6px 9px;font-size:12px;width:300px}
+  .errline{display:none;background:#3a1f1e;border:1px solid var(--err);color:#ffd9d6;border-radius:9px;
+           padding:8px 12px;font-size:12.5px;margin-bottom:12px}
+  .card{background:var(--card);border:1px solid var(--border);border-radius:12px;padding:14px}
+  .controls{display:flex;align-items:flex-end;gap:14px;flex-wrap:wrap}
+  .field label{display:block;font-size:11px;letter-spacing:.08em;text-transform:uppercase;color:var(--muted);margin-bottom:5px}
+  .field select{background:#14141d;border:1px solid var(--border);color:var(--fg);border-radius:8px;
+                padding:8px 10px;font-size:13px;min-width:240px}
+  .hint{font-size:11.5px;color:var(--muted);margin-top:6px}
+  .sec{display:flex;align-items:center;gap:10px;margin:18px 4px 8px;flex-wrap:wrap}
+  .sec h2{font-size:14px;margin:0;letter-spacing:.02em}
+  .sec .count{font-size:12px;color:var(--muted)}
+  .cardhead{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:10px}
+  .cardhead .title{font-weight:700;font-size:13.5px}
+  .cardhead .sub{font-size:11.5px;color:var(--muted)}
+  .code{background:#0e0e14;border:1px solid var(--border);border-radius:10px;padding:12px;margin:0;
+        font:12px/1.5 Consolas,"Cascadia Mono",monospace;color:#c8cede;white-space:pre;
+        overflow:auto;max-height:520px}
+  .picklist{display:flex;flex-direction:column;gap:6px;margin-top:2px}
+  .pickrow{display:flex;align-items:center;gap:9px;flex-wrap:wrap;background:#14141d;border:1px solid var(--border);
+           border-radius:8px;padding:8px 10px;cursor:pointer;font-size:12.5px}
+  .pickrow:hover{border-color:#3a3a4c}
+  .pickrow.off{opacity:.55}
+  .pickrow input{width:16px;height:16px;accent-color:var(--accent);cursor:pointer;flex:none}
+  .pickrow .pickname{font-weight:600}
+  .pickrow .pickid{font-family:Consolas,"Cascadia Mono",monospace;font-size:11.5px;color:var(--muted);
+                   word-break:break-all;flex:1 1 220px}
+  .pickrow .chip{background:var(--chip);border:1px solid var(--border);border-radius:6px;padding:1px 6px;
+                 font-size:10.5px;color:var(--fg);white-space:nowrap}
+  .pickempty{color:var(--muted);font-size:12px;padding:10px 2px}
+  .toast{position:fixed;right:18px;bottom:18px;background:#1f4d32;border:1px solid #2e7a4d;color:#d8ffe8;
+         border-radius:9px;padding:9px 14px;font-size:12.5px;opacity:0;transition:.2s;pointer-events:none}
+  .toast.show{opacity:1}
+  .foot{color:var(--muted);font-size:11.5px;margin-top:16px;display:flex;gap:14px;flex-wrap:wrap}
+  code.inline{background:var(--chip);border:1px solid var(--border);border-radius:6px;padding:1px 6px;font-size:11.5px}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <div class="top">
+    <div class="logo">Strata Manager · Harness</div>
+    <span class="pill" id="groupPill">группа: —</span>
+    <span class="pill" id="portPill">:8080</span>
+    <span class="spacer"></span>
+    <div class="keybar" id="keybar">
+      <span id="keyLabel">Нужен ключ для удалённого доступа:</span>
+      <input id="keyInput" type="password" placeholder="sk-strata-…" autocomplete="off"
+             onkeydown="if(event.key==='Enter'){event.preventDefault();saveKey();}">
+      <button class="btn small primary" onclick="saveKey()">Сохранить</button>
+    </div>
+    <a class="btn small ghost" href="/dash">← Дашборд</a>
+    <span class="pill" id="updated">—</span>
+  </div>
+
+  <div class="errline" id="errline"></div>
+
+  <div class="card">
+    <div class="controls">
+      <div class="field">
+        <label for="groupSel">Группа моделей</label>
+        <select id="groupSel"></select>
+      </div>
+      <div class="hint" id="groupMeta" style="margin-bottom:8px">загрузка…</div>
+    </div>
+    <div class="hint">
+      Страница собирает два независимых блока из текущих <code class="inline">router.json</code> и
+      <code class="inline">groups.json</code> менеджера: готовый провайдер <code class="inline">strata_engine</code>
+      для <code class="inline">opencode.json</code> и текст-инструкцию (JSON уже внутри неё).
+      Ниже отметь галочками модели, которые нужно импортировать.
+    </div>
+  </div>
+
+  <div class="sec">
+    <h2>Какие модели импортировать</h2>
+    <span class="count" id="pickCount">—</span>
+    <span class="spacer"></span>
+    <button class="btn small ghost" id="pickAll" onclick="pickAll(true)">Отметить все</button>
+    <button class="btn small ghost" id="pickNone" onclick="pickAll(false)">Снять все</button>
+  </div>
+  <div class="card">
+    <div class="picklist" id="modelPick"><div class="pickempty">загрузка…</div></div>
+  </div>
+
+  <div class="sec">
+    <h2>1. JSON провайдера <code class="inline">strata_engine</code></h2>
+    <span class="count">вставить в <code class="inline">providers</code> файла opencode.json</span>
+    <span class="spacer"></span>
+    <button class="btn small primary" id="copyJson" onclick="copyBlock('jsonOut','copyJson')">Скопировать JSON</button>
+  </div>
+  <div class="card">
+    <div class="cardhead">
+      <span class="title">opencode.json → providers.strata_engine</span>
+      <span class="sub" id="jsonSub">—</span>
+    </div>
+    <pre class="code" id="jsonOut">—</pre>
+  </div>
+
+  <div class="sec">
+    <h2>2. Инструкция для harness</h2>
+    <span class="count">самодостаточный текст для агента или человека</span>
+    <span class="spacer"></span>
+    <button class="btn small primary" id="copyInstr" onclick="copyBlock('instrOut','copyInstr')">Скопировать инструкцию</button>
+  </div>
+  <div class="card">
+    <div class="cardhead">
+      <span class="title">Задача: добавить модели в OpenCode</span>
+      <span class="sub" id="instrSub">—</span>
+    </div>
+    <pre class="code" id="instrOut">—</pre>
+  </div>
+
+  <div class="foot">
+    <span>Источник: <code>/manager/harness</code> (те же группы и модели, что в менеджере)</span>
+    <span>Switch model = автоматический свап движка</span>
+    <span id="selPill">группа: —</span>
+  </div>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script src="/harness-view.js"></script>
+<script>
+var KEY = "";
+try { KEY = localStorage.getItem("strata_key") || ""; } catch(e) { KEY = ""; }
+var DATA = null;
+var GROUP = "";
+var GROUP_KEY = "strata_harness_group";
+// id -> true/false for the selected group; reset to "all ticked" when the group changes
+var SELECTED = {};
+
+function authHeaders(){
+  var h = { "Accept": "application/json" };
+  if (KEY) h["Authorization"] = "Bearer " + KEY;
+  return h;
+}
+function showKey(show){
+  var bar = document.getElementById("keybar");
+  if (show) {
+    var input = document.getElementById("keyInput");
+    if (!input.value && KEY) input.value = KEY;
+    document.getElementById("keyLabel").textContent = KEY
+      ? "Ключ не подошёл, проверь и сохрани:"
+      : "Нужен ключ для удалённого доступа:";
+  }
+  bar.style.display = show ? "flex" : "none";
+}
+function saveKey(){
+  KEY = document.getElementById("keyInput").value.trim();
+  if (!KEY) { toast("ключ пустой"); return; }
+  try { localStorage.setItem("strata_key", KEY); }
+  catch(e) { toast("браузер не разрешает сохранить ключ"); }
+  showKey(false);
+  load();
+}
+function toast(t){
+  var el = document.getElementById("toast");
+  el.textContent = t; el.classList.add("show");
+  setTimeout(function(){ el.classList.remove("show"); }, 1400);
+}
+function err(msg){
+  var el = document.getElementById("errline");
+  el.style.display = msg ? "block" : "none";
+  el.textContent = msg || "";
+}
+
+function preferredGroup(data){
+  var groups = (data && data.groups) || [];
+  var fromUrl = "";
+  try { fromUrl = new URLSearchParams(location.search).get("group") || ""; } catch(e) {}
+  var saved = "";
+  try { saved = localStorage.getItem(GROUP_KEY) || ""; } catch(e) {}
+  var wanted = GROUP || fromUrl || saved;
+  for (var i = 0; i < groups.length; i++) if (groups[i].name === wanted) return wanted;
+  return groups.length ? groups[0].name : "";
+}
+
+function renderGroupSelect(){
+  var sel = document.getElementById("groupSel");
+  var groups = (DATA && DATA.groups) || [];
+  sel.innerHTML = "";
+  groups.forEach(function(g){
+    var opt = document.createElement("option");
+    opt.value = g.name;
+    opt.textContent = g.name + " (" + ((g.items || []).length) + ")";
+    sel.appendChild(opt);
+  });
+  if (!groups.length) {
+    var opt = document.createElement("option");
+    opt.value = ""; opt.textContent = "— нет групп —";
+    sel.appendChild(opt);
+  }
+  if (GROUP) sel.value = GROUP;
+}
+
+function groupModels(){
+  return DATA ? HarnessView.modelsInGroup(DATA, GROUP) : [];
+}
+function selectedIds(){
+  return groupModels().filter(function(m){ return SELECTED[m.id] !== false; }).map(function(m){ return m.id; });
+}
+
+function renderPick(){
+  var box = document.getElementById("modelPick");
+  var models = groupModels();
+  box.innerHTML = "";
+  if (!models.length) {
+    var empty = document.createElement("div");
+    empty.className = "pickempty";
+    empty.textContent = "в этой группе нет моделей";
+    box.appendChild(empty);
+    return;
+  }
+  models.forEach(function(m){
+    var on = SELECTED[m.id] !== false;
+    var row = document.createElement("label");
+    row.className = "pickrow" + (on ? "" : " off");
+    var cb = document.createElement("input");
+    cb.type = "checkbox";
+    cb.checked = on;
+    cb.setAttribute("data-id", m.id);
+    cb.addEventListener("change", function(){
+      SELECTED[m.id] = cb.checked;
+      renderPick();
+      render();
+      document.getElementById("updated").textContent = new Date().toLocaleTimeString();
+    });
+    var name = document.createElement("span");
+    name.className = "pickname";
+    name.textContent = m.name || m.id;
+    var id = document.createElement("span");
+    id.className = "pickid";
+    id.textContent = m.id;
+    row.appendChild(cb);
+    row.appendChild(name);
+    row.appendChild(id);
+    var ctx = document.createElement("span");
+    ctx.className = "chip";
+    ctx.textContent = HarnessView.ctxLabel(m.context);
+    row.appendChild(ctx);
+    if (m.image) {
+      var img = document.createElement("span");
+      img.className = "chip";
+      img.textContent = "vision";
+      row.appendChild(img);
+    }
+    box.appendChild(row);
+  });
+}
+
+function pickAll(on){
+  groupModels().forEach(function(m){ SELECTED[m.id] = !!on; });
+  renderPick();
+  render();
+  document.getElementById("updated").textContent = new Date().toLocaleTimeString();
+}
+
+function resetSelection(){
+  SELECTED = {};
+  groupModels().forEach(function(m){ SELECTED[m.id] = true; });
+}
+
+function render(){
+  if (!DATA) return;
+  var group = HarnessView.findGroup(DATA, GROUP);
+  var name = group.name || GROUP;
+  var all = groupModels();
+  var ids = selectedIds();
+  var json = HarnessView.buildProviderJson(DATA, name, ids);
+  var instr = HarnessView.buildInstructions(DATA, name, ids);
+  document.getElementById("jsonOut").textContent = json;
+  document.getElementById("instrOut").textContent = instr;
+  var ctx = "выбрано " + ids.length + " из " + all.length + " · группа «" + (name || "—") + "»";
+  document.getElementById("groupMeta").textContent = "в группе: " + all.length + " · группа «" + (name || "—") + "»";
+  document.getElementById("pickCount").textContent = "выбрано " + ids.length + " из " + all.length;
+  document.getElementById("groupPill").textContent = "группа: " + (name || "—");
+  document.getElementById("selPill").textContent = ctx;
+  document.getElementById("portPill").textContent = ":" + (DATA.public_port || 8080) + " → OpenCode";
+  document.getElementById("jsonSub").textContent = "выбрано " + ids.length + " из " + all.length + " · " + HarnessView.PROVIDER_KEY;
+  document.getElementById("instrSub").textContent = "группа «" + (name || "—") + "» · выбрано " + ids.length + " из " + all.length;
+  document.getElementById("copyJson").disabled = !ids.length;
+  document.getElementById("copyInstr").disabled = !ids.length;
+  document.getElementById("pickAll").disabled = !all.length || ids.length === all.length;
+  document.getElementById("pickNone").disabled = !ids.length;
+}
+
+function onGroupChange(){
+  GROUP = document.getElementById("groupSel").value;
+  try { localStorage.setItem(GROUP_KEY, GROUP); } catch(e) {}
+  try {
+    var u = new URL(location.href);
+    u.searchParams.set("group", GROUP);
+    history.replaceState(null, "", u.toString());
+  } catch(e) {}
+  resetSelection();
+  renderPick();
+  render();
+  document.getElementById("updated").textContent = new Date().toLocaleTimeString();
+}
+
+async function load(){
+  try {
+    var r = await fetch("/manager/harness", { headers: authHeaders() });
+    if (r.status === 401) { showKey(true); return; }
+    if (!r.ok) { err("Ошибка менеджера: HTTP " + r.status); return; }
+    showKey(false); err("");
+    DATA = await r.json();
+    GROUP = preferredGroup(DATA);
+    renderGroupSelect();
+    resetSelection();
+    renderPick();
+    render();
+    document.getElementById("updated").textContent = new Date().toLocaleTimeString();
+  } catch(e) {
+    err("Нет связи с менеджером: " + e.message);
+  }
+}
+
+function copyText(text){
+  if (navigator.clipboard && window.isSecureContext) {
+    return navigator.clipboard.writeText(text).catch(function(){ return fallbackCopy(text); });
+  }
+  return fallbackCopy(text);
+}
+function fallbackCopy(text){
+  return new Promise(function(resolve, reject){
+    try {
+      var ta = document.createElement("textarea");
+      ta.value = text;
+      ta.setAttribute("readonly", "");
+      ta.style.position = "fixed"; ta.style.left = "-9999px"; ta.style.top = "0";
+      document.body.appendChild(ta);
+      ta.focus(); ta.select();
+      var ok = document.execCommand("copy");
+      document.body.removeChild(ta);
+      if (ok) resolve(); else reject(new Error("copy command refused"));
+    } catch(e) { reject(e); }
+  });
+}
+function copyBlock(id, btnId){
+  var el = document.getElementById(id);
+  var text = el ? el.textContent : "";
+  if (!text || text === "—") { toast("нечего копировать"); return; }
+  var btn = document.getElementById(btnId);
+  copyText(text).then(function(){
+    toast("скопировано");
+    if (btn) {
+      var old = btn.textContent;
+      btn.textContent = "Скопировано ✓";
+      setTimeout(function(){ btn.textContent = old; }, 1200);
+    }
+  }).catch(function(){ toast("браузер не дал скопировать — выдели текст вручную"); });
+}
+
+document.getElementById("groupSel").addEventListener("change", onGroupChange);
+load();
+</script>
+</body>
+</html>
