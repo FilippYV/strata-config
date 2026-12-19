@@ -44,7 +44,7 @@ internal static class ManagerStateTests
     Run("LogLine survives concurrent writers", LogLineStress);
     Run("dashboard assets bypass remote auth, data paths do not", DashboardAssetsExempt);
     Run("harness JSON carries the live groups, models and key slot", HarnessJsonCarriesConfig);
-    Run("own build keeps its save-preset name, official cards still drop it", OwnBuildKeepsPresetName);
+    Run("every card keeps its save-preset name (own builds and official twins)", OwnBuildKeepsPresetName);
     Run("canonical + context picks the right 256K/512K variant", CanonicalContextMatch);
     Run("512K request is not served by a loaded 256K engine", LoadedContextIdentity);
     Run("probe treats a running unloaded engine as present", ProbeUnloadedEngine);
@@ -278,7 +278,10 @@ internal static class ManagerStateTests
     Spec official = Spec("qwen4-ud-q8-512k", "qwen4-35b-a3b-ud-q8_k_xl");
     official.Launch = new List<string> { "--save-preset", "qwen4-ud-q8-512k", "--family", "qwen4-35b-a3b", "--model", "UD-Q8_K_XL", "--access", "lan", "--port", "8080" };
     string b = m.Eng.BuildArgs(official, false);
-    Assert(!b.Contains("--save-preset") && !b.Contains("qwen4-ud-q8-512k"), "official card must still drop --save-preset: " + b);
+    // official cards keep --save-preset too: V100 and 1080 Ti twins share the same
+    // model + context, so without it they would share one launch profile
+    Assert(b.Contains("--save-preset qwen4-ud-q8-512k"), "official card must keep its save-preset name: " + b);
+    Assert(b.Split(new string[] { "--save-preset" }, StringSplitOptions.None).Length == 2, "save-preset must appear once: " + b);
     Assert(b.Contains("--family qwen4-35b-a3b"), "family must stay: " + b);
   }
 

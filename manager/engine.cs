@@ -238,20 +238,40 @@ namespace StrataManager
       return r;
     }
 
+    // "V100" / "1080 Ti" / "GPU-<uuid>" -> the card's number as nvidia-smi lists it now.
+    // Plain numbers pass through; an unknown name is left as is so strata reports it.
+    private string ResolveGpu(string val)
+    {
+      if (string.IsNullOrEmpty(val)) return val;
+      string want = val.Trim();
+      int n;
+      if (int.TryParse(want, out n)) return want;
+      string so, se;
+      if (RunCliNamed("nvidia-smi", "--query-gpu=index,name,uuid --format=csv,noheader", 8000, null, null, out so, out se) != 0)
+        return want;
+      string norm = want.Replace(" ", "").Replace("-", "");
+      foreach (string raw in so.Split(new char[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries)) {
+        string line = raw.Trim();
+        string[] parts = line.Split(new char[] { ',' }, 3);
+        if (parts.Length < 3) continue;
+        string idx = parts[0].Trim(), name = parts[1].Trim(), uuid = parts[2].Trim();
+        if (string.Equals(uuid, want, StringComparison.OrdinalIgnoreCase) ||
+            name.IndexOf(want, StringComparison.OrdinalIgnoreCase) >= 0 ||
+            name.Replace(" ", "").Replace("-", "").IndexOf(norm, StringComparison.OrdinalIgnoreCase) >= 0)
+          return idx;
+      }
+      return want;
+    }
+
     // the manager owns port/access/key handling, so card flags for those are dropped
     public string BuildArgs(Spec spec, bool plan)
     {
       List<string> kept = new List<string>();
       List<string> src = spec.Launch;
-      // Own builds (--custom-label): Strata 0.1.78 names the saved launch after the
-      // base model and context unless --save-preset names it (its --name hint does
-      // not exist in 0.1.78). An official build and its fine-tune at the same
-      // context would collide on launch/<model>-<ctx>.json and refuse each other,
-      // so own builds keep the card's --save-preset; official cards still drop it.
-      bool ownBuild = false;
-      foreach (string t in src) {
-        if (string.Equals(t, "--custom-label", StringComparison.OrdinalIgnoreCase)) { ownBuild = true; break; }
-      }
+      // Every card keeps its own --save-preset: Strata otherwise names the launch
+      // profile after the base model and context alone, so the V100 and 1080 Ti twins
+      // (and a fine-tune beside its base model) share launch/<model>-<ctx>.json and
+      // cannot be told apart in `strata launch --status` (profile/config/log name).
       HashSet<string> valueFlags = new HashSet<string>(StringComparer.OrdinalIgnoreCase) {
         "--port", "--access", "--save-preset", "--preset", "--output", "--plan", "--feed"
       };
@@ -263,9 +283,18 @@ namespace StrataManager
         if (t == "%*") continue;
         int eq = t.IndexOf('=');
         string flag = eq > 0 ? t.Substring(0, eq) : t;
-        bool keepSavePreset = ownBuild && string.Equals(flag, "--save-preset", StringComparison.OrdinalIgnoreCase);
+        bool keepSavePreset = string.Equals(flag, "--save-preset", StringComparison.OrdinalIgnoreCase);
         if (valueFlags.Contains(flag) && !keepSavePreset) { if (eq < 0) i++; continue; }
         if (dropFlags.Contains(flag)) continue;
+        if (string.Equals(flag, "--gpu", StringComparison.OrdinalIgnoreCase)) {
+          // a card named by model ("V100", "1080 Ti") or UUID is resolved to
+          // nvidia-smi's current number on every start: the preset does not
+          // depend on PCI slot order or on which card is GPU 0
+          if (eq > 0) { kept.Add("--gpu=" + ResolveGpu(t.Substring(eq + 1))); continue; }
+          if (i + 1 < src.Count) { kept.Add(t); kept.Add(ResolveGpu(src[++i])); }
+          else kept.Add(t);
+          continue;
+        }
         kept.Add(t);
       }
       StringBuilder sb = new StringBuilder("launch");

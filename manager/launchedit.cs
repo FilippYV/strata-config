@@ -53,6 +53,10 @@ namespace StrataManager
     private string currentId = "";
     private bool loading;
     private LaunchSpec current = new LaunchSpec();
+    // set by "Duplicate model": the copied card keeps the source's canonical id
+    // and joins the source's group when Save + apply registers it as a new model
+    private Spec copySource = null;
+    private string copyGroup = "";
 
     public LaunchEditorPanel(Manager m)
     {
@@ -77,7 +81,11 @@ namespace StrataManager
       lbModels.BorderStyle = BorderStyle.FixedSingle;
       lbModels.IntegralHeight = false;
       lbModels.SelectedIndexChanged += delegate(object s, EventArgs e) { if (!loading) LoadModel(); };
+      Button bDup = Btn("Duplicate model", 240, Fg, delegate { DoDuplicate(); });
+      bDup.Dock = DockStyle.Bottom;
+      bDup.Height = 28;
       left.Controls.Add(lbModels);
+      left.Controls.Add(bDup);
       left.Controls.Add(lModels);
 
       Panel right = new Panel();
@@ -225,8 +233,9 @@ namespace StrataManager
       Label note = new Label();
       note.Text = "\"Launch (custom)\" starts the engine with these parameters without saving.\n" +
                   "\"Save + apply\" writes them into router.json (\"(new model)\" adds a new one).\n" +
-                  "The manager always overrides --port/--access and never passes --save-preset.\n" +
-                  "Check `nvidia-smi -L`: the main card should be the faster one.";
+                  "\"Duplicate model\" copies the selected card into a new model (new preset slug).\n" +
+                  "The manager always overrides --port/--access; each card keeps its own --save-preset.\n" +
+                  "gpu list: a slot number (0/1) or a card name (V100, 1080 Ti) resolved via nvidia-smi.";
       note.ForeColor = Muted;
       note.Dock = DockStyle.Fill;
       g.RowStyles.Add(new RowStyle(SizeType.Absolute, 64));
@@ -294,6 +303,8 @@ namespace StrataManager
 
     private void LoadModel()
     {
+      copySource = null;
+      copyGroup = "";
       if (lbModels.SelectedIndex == 0) { LoadNewModel(); return; }
       Spec s = Selected();
       if (s == null) return;
@@ -422,6 +433,46 @@ namespace StrataManager
 
     // ---------- actions ------------------------------------------------------
 
+    private string UniquePresetSlug(string candidate)
+    {
+      string c = candidate; int n = 2;
+      while (true) {
+        bool taken = false;
+        foreach (Spec s in mgr.Specs)
+          if (string.Equals(s.Preset, c, StringComparison.OrdinalIgnoreCase)) { taken = true; break; }
+        if (!taken) return c;
+        c = candidate + n++;
+      }
+    }
+
+    // copies the selected model's whole launch card into the "(new model)" view;
+    // nothing is written until Save + apply, and the source stays untouched
+    private void DoDuplicate()
+    {
+      Spec s = Selected();
+      if (s == null || lbModels.SelectedIndex == 0) { Status("select a model to duplicate", true); return; }
+      LaunchSpec c = LaunchSpec.FromArgs(s.Launch);
+      string baseSlug = s.Preset.Length > 0 ? s.Preset : (c.Preset.Length > 0 ? c.Preset : s.Id);
+      c.Preset = UniquePresetSlug(baseSlug + "-copy");
+      loading = true;
+      lbModels.SelectedIndex = 0;
+      loading = false;
+      currentId = "";
+      current = c;
+      copySource = s;
+      copyGroup = "";
+      foreach (Group g in mgr.Groups) {
+        foreach (Spec it in g.Items) if (it.Id == s.Id) { copyGroup = g.Name; break; }
+        if (copyGroup.Length > 0) break;
+      }
+      Fill(c);
+      tbName.Text = s.Name + " (copy)";
+      tbLog.Text = "copy of " + s.Id + ": check the fields, then Save + apply adds a new model\r\n" +
+                   "new preset slug: " + c.Preset + "\r\n" +
+                   "launch line:\r\nstrata " + mgr.Eng.BuildArgs(SpecOf(c), false);
+      Status("copy of " + s.Id + " ready: press Save + apply to add the new model", false);
+    }
+
     private void DoLaunchCustom()
     {
       LaunchSpec c = Collect();
@@ -476,19 +527,30 @@ namespace StrataManager
       if (lbModels.SelectedIndex == 0) {
         Spec n = new Spec();
         string id = c.Preset.ToLowerInvariant();
-        n.Id = mgr.Find(id) != null ? "bat-" + id : id;
+        if (copySource != null && copySource.Id.Length > 0) {
+          string baseId = copySource.Id + "-copy"; int k = 2;
+          id = baseId;
+          while (mgr.Find(id) != null) id = baseId + k++;
+          n.Id = id;
+        } else {
+          n.Id = mgr.Find(id) != null ? "bat-" + id : id;
+        }
         n.Preset = c.Preset;
-        n.Canonical = Manager.CanonicalFor(c.Model);
+        n.Canonical = copySource != null && copySource.Canonical.Length > 0 ? copySource.Canonical : Manager.CanonicalFor(c.Model);
+        if (n.Canonical.Length == 0) n.Canonical = copySource != null ? copySource.Canonical : c.Model;
         n.Name = displayName;
         n.Context = ctx;
         n.Image = c.Vision.Length > 0 && !string.Equals(c.Vision, "off", StringComparison.OrdinalIgnoreCase);
         n.Launch = c.ToArgs();
-        string addErr = mgr.AddModel(n, "Cards");
+        string targetGroup = copyGroup.Length > 0 ? copyGroup : "Cards";
+        string addErr = mgr.AddModel(n, targetGroup);
         if (addErr.Length > 0) { Status(addErr, true); return; }
+        copySource = null;
+        copyGroup = "";
         current = c;
         currentId = n.Id;
         ReloadModels();
-        Status("added " + n.Id + " to router.json and the \"Cards\" group", false);
+        Status("added " + n.Id + " to router.json and the \"" + targetGroup + "\" group", false);
         tbLog.Text = "launch line:\r\nstrata " + mgr.Eng.BuildArgs(n, false);
         return;
       }

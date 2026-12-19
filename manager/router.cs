@@ -51,6 +51,10 @@ namespace StrataManager
         }
         string auth = ctx.Request.Headers["Authorization"];
         if (auth != "Bearer " + key) {
+          if (path.StartsWith("/v1/")) {
+            string rm = ctx.Request.RemoteEndPoint != null ? ctx.Request.RemoteEndPoint.Address.ToString() : "?";
+            LogLine("remote " + path + " from " + rm + ": " + (string.IsNullOrEmpty(auth) ? "no bearer key" : "bearer key does not match"));
+          }
           WriteJson(ctx, 401, "{\"error\":{\"code\":\"unauthorized\",\"message\":\"Bearer key required for remote access\"}}");
           return;
         }
@@ -84,8 +88,11 @@ namespace StrataManager
         BeginRequest();
         try {
           byte[] body = ctx.Request.HttpMethod == "POST" ? ReadBody(ctx.Request.InputStream) : null;
-          Spec spec = Resolve(ExtractModel(body));
+          string reqModel = ExtractModel(body);
+          string from = ctx.Request.RemoteEndPoint != null ? ctx.Request.RemoteEndPoint.Address.ToString() : "?";
+          Spec spec = Resolve(reqModel);
           if (spec == null) {
+            LogLine("request " + path + " model=" + (reqModel ?? "(none)") + " from " + from + ": unknown model");
             WriteJson(ctx, 400, "{\"error\":{\"code\":\"unknown_model\",\"message\":\"no preset for the requested model id\"}}");
             return;
           }
@@ -94,10 +101,12 @@ namespace StrataManager
           // a freshly started engine is cold: the first model request pays for reading the
           // experts it needs, so run one short chat before forwarding this one (the wait is
           // the same work the caller's prompt would do first, just off its critical path)
-          if (Serves(p, spec)) { EnsureWarm(spec.Canonical); Forward(ctx, spec.Canonical, body); return; }
+          if (IsLoaded(p, spec)) { EnsureWarm(spec.Canonical); Forward(ctx, spec.Canonical, body); return; }
+          LogLine("request model=" + (reqModel ?? "(none)") + " -> " + spec.Preset + " from " + from + ": switching");
           if (!WaitCanonical(spec, Cfg.SwapTimeoutSeconds * 1000)) {
             p = ProbeNow();
-            if (Serves(p, spec)) { EnsureWarm(spec.Canonical); Forward(ctx, spec.Canonical, body); return; }
+            if (IsLoaded(p, spec)) { EnsureWarm(spec.Canonical); Forward(ctx, spec.Canonical, body); return; }
+            LogLine("request " + spec.Preset + " from " + from + ": swap timeout");
             ctx.Response.Headers["Retry-After"] = "10";
             WriteJson(ctx, 503, "{\"error\":{\"code\":\"swap_timeout\",\"message\":\"model switch is still loading\"}}");
             return;

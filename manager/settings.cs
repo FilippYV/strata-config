@@ -356,11 +356,69 @@ namespace StrataManager
       Status("model removed (press Save + apply)", false);
     }
 
-    // model add/edit dialog; when clone=true the id starts as "<id>-copy"
+    private Spec FindPresetRow(string preset)
+    {
+      foreach (ListViewItem it in lvModels.Items) {
+        Spec s = it.Tag as Spec;
+        if (s != null && string.Equals(s.Preset, preset, StringComparison.OrdinalIgnoreCase)) return s;
+      }
+      return null;
+    }
+
+    private string UniqueModelId(string candidate)
+    {
+      string c = candidate; int n = 2;
+      while (FindSpecRow(c) != null) c = candidate + n++;
+      return c;
+    }
+
+    private string UniquePresetSlug(string candidate)
+    {
+      string c = candidate; int n = 2;
+      while (FindPresetRow(c) != null) c = candidate + n++;
+      return c;
+    }
+
+    // a duplicated model gets its own launch profile: the copied launch list
+    // must not keep pointing at the source's --save-preset slug
+    private static List<string> RenamePresetInLaunch(List<string> launch, string oldSlug, string newSlug)
+    {
+      List<string> res = launch != null ? new List<string>(launch) : new List<string>();
+      for (int i = 0; i < res.Count; i++) {
+        string t = res[i];
+        if ((t == "--save-preset" || t == "--preset") && i + 1 < res.Count) {
+          if (string.Equals(res[i + 1], oldSlug, StringComparison.OrdinalIgnoreCase)) res[i + 1] = newSlug;
+          i++;
+        } else if (t.StartsWith("--save-preset=", StringComparison.OrdinalIgnoreCase) &&
+                   string.Equals(t.Substring(14), oldSlug, StringComparison.OrdinalIgnoreCase)) {
+          res[i] = "--save-preset=" + newSlug;
+        } else if (t.StartsWith("--preset=", StringComparison.OrdinalIgnoreCase) &&
+                   string.Equals(t.Substring(9), oldSlug, StringComparison.OrdinalIgnoreCase)) {
+          res[i] = "--preset=" + newSlug;
+        }
+      }
+      return res;
+    }
+
+    private void AddToGroups(string sourceId, string newId)
+    {
+      foreach (ListViewItem git in lvGroups.Items) {
+        GData gd = git.Tag as GData;
+        if (gd == null || !gd.Ids.Contains(sourceId)) continue;
+        if (!gd.Ids.Contains(newId)) gd.Ids.Add(newId);
+        FillGroupRow(git, gd);
+      }
+    }
+
+    // model add/edit dialog; when clone=true the source stays untouched and a new
+    // model is added with a copy of its fields AND its launch args list
     private void ModelDialog(Spec src, bool clone)
     {
       bool isNew = src == null;
+      bool isClone = clone && src != null;
       Spec s = new Spec();
+      string cloneFromId = null;
+      List<string> copiedLaunch = null;
       if (isNew) {
         s.Canonical = "qwen3.8-flash-next-gyro-gyro-m";
         s.Context = 131072;
@@ -368,7 +426,13 @@ namespace StrataManager
       } else {
         s.Id = src.Id; s.Preset = src.Preset; s.Canonical = src.Canonical; s.Name = src.Name;
         s.Context = src.Context; s.Image = src.Image; s.Clock = src.Clock;
-        if (clone && s.Id.Length > 0) s.Id = s.Id + "-copy";
+        if (isClone) {
+          cloneFromId = src.Id;
+          s.Id = UniqueModelId(src.Id + "-copy");
+          s.Preset = UniquePresetSlug(src.Preset + "-copy");
+          s.Name = src.Name + " (copy)";
+          copiedLaunch = src.Launch != null ? new List<string>(src.Launch) : new List<string>();
+        }
       }
 
       Form f = DialogFrame("Model", 620, 330);
@@ -397,24 +461,38 @@ namespace StrataManager
         return;
       }
 
-      if (isNew) {
+      if (isNew || isClone) {
         Spec s2 = new Spec();
         s2.Id = tbId.Text.Trim(); s2.Preset = tbPreset.Text.Trim(); s2.Canonical = tbCanon.Text.Trim();
         s2.Name = tbName.Text.Trim(); if (s2.Name.Length == 0) s2.Name = s2.Id;
         s2.Context = (int)numCtx.Value; s2.Image = cbImg.Checked; s2.Clock = cbClock.Checked;
         if (FindSpecRow(s2.Id) != null) { Status("id already exists: " + s2.Id, true); return; }
-        AddModelRow(s2);
-        Status("model added (press Save + apply)", false);
+        Spec slugOwner = FindPresetRow(s2.Preset);
+        if (slugOwner != null) { Status("preset slug already used by " + slugOwner.Id + ": " + s2.Preset, true); return; }
+        if (isClone) {
+          s2.Launch = RenamePresetInLaunch(copiedLaunch, src.Preset, s2.Preset);
+          AddModelRow(s2);
+          AddToGroups(cloneFromId, s2.Id);
+          Status("model copied with launch args (press Save + apply)", false);
+        } else {
+          AddModelRow(s2);
+          Status("model added (press Save + apply)", false);
+        }
         return;
       }
 
       Spec other = FindSpecRow(tbId.Text.Trim());
       if (other != null && !ReferenceEquals(other, src)) { Status("id already exists: " + tbId.Text.Trim(), true); return; }
+      Spec slugTaken = FindPresetRow(tbPreset.Text.Trim());
+      if (slugTaken != null && !ReferenceEquals(slugTaken, src)) { Status("preset slug already used by " + slugTaken.Id + ": " + tbPreset.Text.Trim(), true); return; }
       string oldId = src.Id;
+      string oldPreset = src.Preset;
       src.Id = tbId.Text.Trim(); src.Preset = tbPreset.Text.Trim(); src.Canonical = tbCanon.Text.Trim();
       src.Name = tbName.Text.Trim(); if (src.Name.Length == 0) src.Name = src.Id;
       src.Context = (int)numCtx.Value; src.Image = cbImg.Checked; src.Clock = cbClock.Checked;
       if (oldId != src.Id) RenameInGroups(oldId, src.Id);
+      if (!string.Equals(oldPreset, src.Preset, StringComparison.OrdinalIgnoreCase) && src.Launch != null)
+        src.Launch = RenamePresetInLaunch(src.Launch, oldPreset, src.Preset);
       FillModelRow(RowOfSpec(src), src);
       Status("model updated (press Save + apply)", false);
     }
@@ -455,10 +533,14 @@ namespace StrataManager
       side.Padding = new Padding(6, 6, 0, 0);
       Button bAdd = MakeBtn("Add", 100, Accent);
       Button bEdit = MakeBtn("Edit", 100, Fg);
+      Button bClone = MakeBtn("Duplicate", 100, Fg);
       Button bDel = MakeBtn("Delete", 100, Err);
-      bAdd.Click += delegate(object s, EventArgs e) { GroupDialog(null); };
+      bAdd.Click += delegate(object s, EventArgs e) { GroupDialog(null, false); };
       bEdit.Click += delegate(object s, EventArgs e) {
-        if (lvGroups.SelectedItems.Count > 0 && lvGroups.SelectedItems[0].Tag is GData) GroupDialog((GData)lvGroups.SelectedItems[0].Tag);
+        if (lvGroups.SelectedItems.Count > 0 && lvGroups.SelectedItems[0].Tag is GData) GroupDialog((GData)lvGroups.SelectedItems[0].Tag, false);
+      };
+      bClone.Click += delegate(object s, EventArgs e) {
+        if (lvGroups.SelectedItems.Count > 0 && lvGroups.SelectedItems[0].Tag is GData) GroupDialog((GData)lvGroups.SelectedItems[0].Tag, true);
       };
       bDel.Click += delegate(object s, EventArgs e) {
         if (lvGroups.SelectedItems.Count == 0) return;
@@ -468,6 +550,7 @@ namespace StrataManager
       };
       side.Controls.Add(bAdd);
       side.Controls.Add(bEdit);
+      side.Controls.Add(bClone);
       side.Controls.Add(bDel);
 
       Panel p = new Panel();
@@ -475,6 +558,20 @@ namespace StrataManager
       p.Controls.Add(lvGroups);
       p.Controls.Add(side);
       return p;
+    }
+
+    private string UniqueGroupName(string candidate)
+    {
+      string c = candidate; int n = 2;
+      while (true) {
+        bool taken = false;
+        foreach (ListViewItem git in lvGroups.Items) {
+          GData gd = git.Tag as GData;
+          if (gd != null && string.Equals(gd.Name, c, StringComparison.OrdinalIgnoreCase)) { taken = true; break; }
+        }
+        if (!taken) return c;
+        c = candidate + n++;
+      }
     }
 
     private void AddGroupRow(GData gd)
@@ -496,10 +593,15 @@ namespace StrataManager
       it.SubItems[3].Text = joined;
     }
 
-    private void GroupDialog(GData src)
+    private void GroupDialog(GData src, bool clone)
     {
       bool isNew = src == null;
-      GData gd = src != null ? src : new GData();
+      bool isClone = clone && src != null;
+      GData gd = new GData();
+      if (src != null) {
+        gd.Name = src.Name; gd.Default = src.Default; gd.Ids = new List<string>(src.Ids);
+      }
+      if (isClone) gd.Name = UniqueGroupName(src.Name + " (copy)");
 
       Form f = DialogFrame("Group", 620, 430);
       TextBox tbName = MakeBox(); tbName.Width = 300;
@@ -534,15 +636,16 @@ namespace StrataManager
       string def = cmbDef.SelectedItem != null ? (string)cmbDef.SelectedItem : "";
       if (def.Length == 0 || !ids.Contains(def)) def = ids[0];
 
-      if (isNew) {
+      if (isNew || isClone) {
         GData n = new GData();
         n.Name = name; n.Default = def; n.Ids = ids;
         AddGroupRow(n);
-      } else {
+        Status(isClone ? "group copied (press Save + apply)" : "group added (press Save + apply)", false);
+      } else if (src != null) {
         src.Name = name; src.Default = def; src.Ids = ids;
         FillGroupRow(FindGroupRow(src), src);
+        Status("group updated (press Save + apply)", false);
       }
-      Status("group updated (press Save + apply)", false);
     }
 
     private ListViewItem FindGroupRow(GData gd)

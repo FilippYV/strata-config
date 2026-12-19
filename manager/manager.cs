@@ -62,6 +62,9 @@ namespace StrataManager
     private long hostPid;
     private long childPid;
     private string profileSlug = "";
+    // preset the running engine's launch profile names (strata launch --status "name"):
+    // tells apart models that share one canonical id and context (V100 vs 1080 Ti cards)
+    private string runningPreset = "";
     private string errLine = "";
     private readonly List<string> log = new List<string>();
     // serializes appends/rotation of swaps.log; LogLine is called from many threads
@@ -197,7 +200,7 @@ namespace StrataManager
           loadedImage = p.Image;
           // a custom card owns the engine: its unsaved preset must not be replaced by
           // whatever model happens to share this canonical id
-          if (loadedDone == null && !customLoaded) loadedDone = CanonicalToPreset(p.Id, p.Context);
+          if (loadedDone == null && !customLoaded) loadedDone = PresetForProbe(p);
         }
       } else if (p != null) {
         // the process is alive but reports loaded:false: never keep painting the
@@ -230,6 +233,39 @@ namespace StrataManager
       return fallback != null ? fallback.Preset : "";
     }
 
+    // which preset the loaded engine belongs to: the one the running launch
+    // profile names, and only then the canonical id + context pair. Several cards
+    // (V100 and 1080 Ti) share that pair, so the canonical id alone would paint
+    // the wrong card as loaded.
+    private string PresetForProbe(ProbeResult p)
+    {
+      lock (gate) {
+        // only the running launch profile names the real card: `wanted` can name
+        // the V100 twin while the engine still serves the 1080 Ti twin, and both
+        // share the canonical id and context, so Serves() would be fooled
+        if (!string.IsNullOrEmpty(runningPreset)) {
+          foreach (Spec s in Specs)
+            if (string.Equals(s.Preset, runningPreset, StringComparison.OrdinalIgnoreCase) && Serves(p, s))
+              return s.Preset;
+        }
+      }
+      return CanonicalToPreset(p.Id, p.Context);
+    }
+
+    // launch --status reports the profile's name; match it to a preset (or model id)
+    private string ResolveRunningName(string name, string profile)
+    {
+      string want = name ?? "";
+      if (want.Length == 0 && !string.IsNullOrEmpty(profile) && profile.StartsWith("launch-", StringComparison.OrdinalIgnoreCase))
+        want = profile.Substring(7);
+      if (want.Length == 0) return "";
+      foreach (Spec s in Specs)
+        if (string.Equals(s.Preset, want, StringComparison.OrdinalIgnoreCase)) return s.Preset;
+      foreach (Spec s in Specs)
+        if (string.Equals(s.Id, want, StringComparison.OrdinalIgnoreCase)) return s.Preset;
+      return "";
+    }
+
     // The 256K/512K/1M cards share one canonical engine id, so the canonical id
     // alone does not identify the loaded model: the context is part of it. Without
     // this check a request for the 512K card is forwarded to the already loaded
@@ -240,6 +276,15 @@ namespace StrataManager
       if (p == null || !p.Loaded || p.Id != spec.Canonical) return false;
       if (spec.Context > 0 && p.Context > 0 && p.Context != spec.Context) return false;
       return true;
+    }
+
+    // Serves() cannot tell twins apart: V100 and 1080 Ti cards share the canonical
+    // id and context (e.g. qwen4-ud-q8-256k and v100-qwen4-ud-q8-256k). A request
+    // may skip the swap only when the manager's loaded preset is this very card.
+    internal bool IsLoaded(ProbeResult p, Spec spec)
+    {
+      if (!Serves(p, spec)) return false;
+      lock (gate) return string.Equals(loadedDone, spec.Preset, StringComparison.OrdinalIgnoreCase);
     }
 
     public Spec Find(string id)
@@ -272,7 +317,7 @@ namespace StrataManager
       int start = Environment.TickCount;
       while (true) {
         ProbeResult p = ProbeNow();
-        if (Serves(p, spec)) return true;
+        if (IsLoaded(p, spec)) return true;
         int rem = timeoutMs - unchecked(Environment.TickCount - start);
         if (rem <= 0) return false;
         WaitOutcome o = WaitCurrent(spec.Preset, Math.Min(rem, 2000));
@@ -430,7 +475,7 @@ namespace StrataManager
             force = forceStop; forceStop = false;
           }
           ProbeResult p = ProbeNow();
-          if (!force && Serves(p, spec)) {
+          if (!force && IsLoaded(p, spec)) {
             lock (gate) {
               if (Cancelled(target)) { active = null; EndPhaseLocked(); Monitor.PulseAll(gate); continue; }
               loadedDone = target;

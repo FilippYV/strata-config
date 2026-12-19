@@ -113,6 +113,7 @@ namespace StrataManager
         if (ProbeNow() == null) {
           // the engine vanished (crash/kill): whatever was warm is gone with it
           profileSlug = "";
+          runningPreset = "";
           hostPid = 0;
           childPid = 0;
           ClearWarm();
@@ -123,6 +124,7 @@ namespace StrataManager
       Dictionary<string, object> first = Json.Dict(running[0]);
       profileSlug = Json.Str(first, "profile", "");
       string name = Json.Str(first, "name", "");
+      runningPreset = ResolveRunningName(name, profileSlug);
       Dictionary<string, object> rt = Eng.RuntimeStatus(profileSlug.Length > 0 ? profileSlug : "launch-" + name);
       if (rt != null) {
         hostPid = (long)Json.Num(rt, "host_pid", 0);
@@ -131,7 +133,14 @@ namespace StrataManager
       ProbeResult p = ProbeNow();
       if (p != null && p.Loaded) {
         lock (gate) {
-          if (loadedDone == null && !customLoaded) loadedDone = CanonicalToPreset(p.Id, p.Context);
+          // an idle engine adopted by canonical fallback may name the twin card
+          // (V100 vs 1080 Ti): the running launch profile name corrects it once
+          if (runningPreset.Length > 0 && !customLoaded && wanted == null && active == null) {
+            Spec rs = FindByPreset(runningPreset);
+            if (rs != null && Serves(p, rs) && !string.Equals(loadedDone, rs.Preset, StringComparison.OrdinalIgnoreCase))
+              loadedDone = rs.Preset;
+          }
+          if (loadedDone == null && !customLoaded) loadedDone = PresetForProbe(p);
           Monitor.PulseAll(gate);
         }
       }
