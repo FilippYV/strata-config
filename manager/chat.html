@@ -1,0 +1,706 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Strata Manager · Чат</title>
+<style>
+  :root{
+    --bg:#12121a; --card:#1b1b24; --card2:#222230; --border:#2a2a36;
+    --fg:#e8eaf2; --muted:#8a8fa3; --accent:#2ecc71; --warn:#e2a645; --err:#e4655a;
+    --blue:#4aa3ff; --chip:#2c2c3c;
+  }
+  *{box-sizing:border-box}
+  html,body{height:100%}
+  body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.45 "Segoe UI",system-ui,sans-serif;
+       display:flex;flex-direction:column}
+  .top{display:flex;align-items:center;gap:12px;flex-wrap:wrap;padding:12px 16px 6px}
+  .logo{font-size:18px;font-weight:700;letter-spacing:.3px}
+  .pill{display:inline-flex;align-items:center;gap:7px;padding:4px 10px;border-radius:999px;
+        font-size:12px;font-weight:600;border:1px solid var(--border);background:var(--card)}
+  .spacer{flex:1}
+  .btn{border:1px solid var(--border);background:var(--card2);color:var(--fg);border-radius:9px;
+       padding:7px 12px;font-size:13px;font-weight:600;cursor:pointer;transition:.12s;
+       text-decoration:none;display:inline-flex;align-items:center;gap:6px}
+  .btn:hover{background:#2e2e40}
+  .btn.primary{background:#235c3a;border-color:#2e7a4d;color:#d8ffe8}
+  .btn.primary:hover{background:#2a6f46}
+  .btn.danger{color:#ffd9d6;border-color:#5a2d2a;background:#2a1c1c}
+  .btn.ghost{background:transparent}
+  .btn.small{padding:5px 10px;font-size:12px}
+  .btn:disabled{opacity:.45;cursor:not-allowed}
+  .keybar{display:none;gap:8px;align-items:center;background:#2a2320;border:1px solid var(--warn);
+          border-radius:9px;padding:6px 10px;font-size:12px}
+  .keybar input{background:#1b1b24;border:1px solid var(--border);color:var(--fg);
+                border-radius:7px;padding:6px 9px;font-size:12px;width:280px}
+  .errline{display:none;margin:0 16px 8px;background:#3a1f1e;border:1px solid var(--err);color:#ffd9d6;
+           border-radius:9px;padding:8px 12px;font-size:12.5px}
+  .tabsbar{display:flex;align-items:flex-end;gap:4px;padding:2px 16px 0;overflow-x:auto;
+           border-bottom:1px solid var(--border);flex:none}
+  .tab{display:inline-flex;align-items:center;gap:7px;padding:8px 14px;border:1px solid var(--border);
+       border-bottom:none;border-radius:9px 9px 0 0;background:#16161f;color:var(--muted);
+       font-size:13px;font-weight:600;cursor:pointer;white-space:nowrap;max-width:300px}
+  .tab:hover{color:var(--fg);background:#1e1e2a}
+  .tab.active{background:var(--card);color:var(--fg);border-color:#3a3a4c}
+  .tab .peer{font-size:11px;font-weight:400;color:var(--muted)}
+  .tab .cnt{font-size:10.5px;background:var(--chip);border-radius:999px;padding:0 6px;color:var(--muted)}
+  .tab.new{border:1px dashed var(--border);background:transparent;color:var(--accent)}
+  .toolbar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:8px 16px;background:var(--card);
+           border-bottom:1px solid var(--border);flex:none}
+  .toolbar label{font-size:11px;letter-spacing:.06em;text-transform:uppercase;color:var(--muted)}
+  .toolbar input{background:#14141d;border:1px solid var(--border);color:var(--fg);border-radius:8px;
+                 padding:7px 9px;font-size:13px}
+  #tabName{width:190px}
+  #tabPeer{width:230px;font-family:Consolas,"Cascadia Mono",monospace;font-size:12.5px}
+  .chat{flex:1;display:flex;flex-direction:column;min-height:0;background:var(--card);
+        margin:0 16px 12px;border:1px solid var(--border);border-radius:0 0 12px 12px;border-top:none}
+  .msgs{flex:1;overflow-y:auto;padding:14px 16px;display:flex;flex-direction:column;gap:10px;min-height:140px}
+  .empty{color:var(--muted);font-size:12.5px;margin:auto;text-align:center;padding:20px}
+  .msg{position:relative;max-width:78%;padding:8px 26px 8px 12px;border-radius:12px;background:#22222e;border:1px solid var(--border)}
+  .msg .del{position:absolute;top:4px;right:5px;width:20px;height:20px;line-height:16px;padding:0;
+            border:1px solid transparent;border-radius:6px;background:transparent;color:var(--muted);
+            font-size:15px;cursor:pointer;opacity:.35}
+  .msg:hover .del{opacity:1}
+  .msg .del:hover{color:#ffd9d6;border-color:#5a2d2a;background:#2a1c1c}
+  .msg.out{align-self:flex-end;background:#1d3a2a;border-color:#2a5a40}
+  .msg .meta{display:flex;align-items:center;gap:8px;font-size:11px;color:var(--muted);margin-bottom:3px}
+  .msg.out .meta .author{color:var(--accent)}
+  .msg.in .meta .author{color:var(--blue)}
+  .msg .author{font-weight:700}
+  .msg .status{font-size:11px}
+  .msg .status.ok{color:var(--muted)}
+  .msg .status.wait{color:var(--warn)}
+  .msg .status.fail{color:var(--err)}
+  .msg .text{white-space:pre-wrap;word-break:break-word;font-size:13.5px}
+  .msg .att{display:block;max-width:min(520px,100%);max-height:360px;border-radius:8px;
+            border:1px solid var(--border);cursor:pointer;background:#11111a;margin-bottom:4px}
+  .msg .attmsg{font-size:11.5px;color:var(--muted);margin-top:3px}
+  .msg .macts{display:flex;gap:6px;flex-wrap:wrap;margin-top:6px}
+  .msg .macts .btn{padding:3px 8px;font-size:11.5px;border-radius:7px}
+  .composer{display:flex;gap:8px;padding:10px 12px;border-top:1px solid var(--border);background:#16161f;
+            border-radius:0 0 12px 12px;flex:none}
+  #input{flex:1;min-height:42px;max-height:180px;resize:vertical;background:#0e0e14;color:var(--fg);
+         border:1px solid var(--border);border-radius:9px;padding:9px 11px;
+         font:13.5px/1.4 "Segoe UI",system-ui,sans-serif}
+  #input:focus,#tabName:focus,#tabPeer:focus,#keyInput:focus{outline:none;border-color:#4a4a66}
+  .foot{color:var(--muted);font-size:11.5px;padding:0 16px 12px;display:flex;gap:14px;flex-wrap:wrap}
+  code.inline{background:var(--chip);border:1px solid var(--border);border-radius:6px;padding:1px 6px;font-size:11.5px}
+</style>
+</head>
+<body>
+  <div class="top">
+    <div class="logo">Strata Manager · Чат</div>
+    <span class="pill" id="mePill">я: —</span>
+    <span class="spacer"></span>
+    <div class="keybar" id="keybar">
+      <span id="keyLabel">Нужен ключ для удалённого доступа:</span>
+      <input id="keyInput" type="password" placeholder="sk-strata-…" autocomplete="off"
+             onkeydown="if(event.key==='Enter'){event.preventDefault();saveKey();}">
+      <button class="btn small primary" onclick="saveKey()">Сохранить</button>
+    </div>
+    <a class="btn small ghost" href="/harness">Harness</a>
+    <a class="btn small ghost" href="/dash">← Дашборд</a>
+    <span class="pill" id="updated">—</span>
+  </div>
+
+  <div class="errline" id="errline"></div>
+
+  <div class="tabsbar" id="tabs"></div>
+
+  <div class="toolbar">
+    <label for="tabName">Имя чата</label>
+    <input id="tabName" type="text" autocomplete="off" spellcheck="false">
+    <label for="tabPeer">ПК (IP или IP:порт)</label>
+    <input id="tabPeer" type="text" placeholder="пусто = локальный чат" autocomplete="off" spellcheck="false">
+    <button class="btn small primary" id="btnSave">Сохранить</button>
+    <button class="btn small danger" id="btnDelete">Удалить чат</button>
+  </div>
+
+  <div class="chat">
+    <div class="msgs" id="msgs"><div class="empty">загрузка…</div></div>
+    <div class="composer">
+      <textarea id="input" placeholder="Сообщение… Enter — отправить, Shift+Enter — новая строка, Ctrl+V — текст или картинка"></textarea>
+      <button class="btn small" id="btnPaste" title="Взять текст или картинку из буфера обмена (на HTTP-странице браузер попросит Ctrl+V)">Из буфера</button>
+      <button class="btn primary" id="btnSend">Отправить</button>
+    </div>
+  </div>
+
+  <div class="foot">
+    <span>Вкладки — чаты. Сообщения хранятся на этом менеджере (<code class="inline">chat.json</code>), картинки — в <code class="inline">chat-files\</code>, поэтому их видят все компьютеры, открывшие эту страницу.</span>
+    <span>Чтобы писать в менеджер другого ПК, укажи его <code class="inline">IP:порт</code> в поле «ПК».</span>
+  </div>
+
+<script src="/chat-view.js"></script>
+<script>
+var KEY = "";
+try { KEY = localStorage.getItem("strata_key") || ""; } catch(e) { KEY = ""; }
+var DATA = { ok:false, me:"", rev:-1, tabs:[] };
+var SELECTED = "";
+try { SELECTED = localStorage.getItem("strata_chat_tab") || ""; } catch(e) { SELECTED = ""; }
+var lastSig = "";
+var lastTabShown = "";
+var loading = false;
+var ATT_URLS = {};
+var ATT_PENDING = {};
+
+function authHeaders(){
+  var h = { "Accept": "application/json", "Content-Type": "application/json" };
+  if (KEY) h["Authorization"] = "Bearer " + KEY;
+  return h;
+}
+function showKey(show){
+  var bar = document.getElementById("keybar");
+  if (show) {
+    var input = document.getElementById("keyInput");
+    if (!input.value && KEY) input.value = KEY;
+    document.getElementById("keyLabel").textContent = KEY
+      ? "Ключ не подошёл, проверь и сохрани:"
+      : "Нужен ключ для удалённого доступа:";
+  }
+  bar.style.display = show ? "flex" : "none";
+}
+function saveKey(){
+  KEY = document.getElementById("keyInput").value.trim();
+  if (!KEY) { err("ключ пустой"); return; }
+  try { localStorage.setItem("strata_key", KEY); } catch(e) { err("браузер не разрешает сохранить ключ"); }
+  showKey(false);
+  load(true);
+}
+function err(msg){
+  var el = document.getElementById("errline");
+  el.style.display = msg ? "block" : "none";
+  el.textContent = msg || "";
+}
+function toast(t){
+  var u = document.getElementById("updated");
+  u.textContent = t || new Date().toLocaleTimeString();
+}
+
+function currentTab(){
+  for (var i = 0; i < DATA.tabs.length; i++) if (DATA.tabs[i].id === SELECTED) return DATA.tabs[i];
+  return null;
+}
+
+function renderTabs(){
+  var box = document.getElementById("tabs");
+  box.innerHTML = "";
+  DATA.tabs.forEach(function(t){
+    var b = document.createElement("button");
+    b.className = "tab" + (t.id === SELECTED ? " active" : "");
+    b.type = "button";
+    var nm = document.createElement("span");
+    nm.textContent = ChatView.tabTitle(t);
+    b.appendChild(nm);
+    if (t.peer) {
+      var pr = document.createElement("span");
+      pr.className = "peer";
+      pr.textContent = "→ " + t.peer;
+      b.appendChild(pr);
+    }
+    if (t.messages.length) {
+      var c = document.createElement("span");
+      c.className = "cnt";
+      c.textContent = String(t.messages.length);
+      b.appendChild(c);
+    }
+    b.addEventListener("click", function(){ selectTab(t.id); });
+    box.appendChild(b);
+  });
+  var add = document.createElement("button");
+  add.className = "tab new";
+  add.type = "button";
+  add.textContent = "+ Новый чат";
+  add.addEventListener("click", createTab);
+  box.appendChild(add);
+}
+
+function fillToolbar(force){
+  var t = currentTab();
+  var nameEl = document.getElementById("tabName");
+  var peerEl = document.getElementById("tabPeer");
+  if (!force && (document.activeElement === nameEl || document.activeElement === peerEl)) return;
+  nameEl.value = t ? t.name : "";
+  peerEl.value = t ? t.peer : "";
+  var has = !!t;
+  document.getElementById("btnSave").disabled = !has;
+  document.getElementById("btnDelete").disabled = !has;
+  document.getElementById("btnSend").disabled = !has;
+  document.getElementById("btnPaste").disabled = !has;
+  document.getElementById("input").disabled = !has;
+}
+
+function selectTab(id){
+  SELECTED = id;
+  try { localStorage.setItem("strata_chat_tab", SELECTED); } catch(e) {}
+  renderTabs();
+  fillToolbar(true);
+  lastSig = "";
+  renderMsgs();
+  document.getElementById("input").focus();
+}
+
+function statusClass(st){
+  if (st === "sending") return "wait";
+  if (st.indexOf("failed") === 0) return "fail";
+  return "ok";
+}
+
+function attachmentUrl(id){
+  if (ATT_URLS[id]) return Promise.resolve(ATT_URLS[id]);
+  if (!ATT_PENDING[id]) {
+    ATT_PENDING[id] = fetch("/manager/chat/file?id=" + encodeURIComponent(id), { headers: authHeaders() })
+      .then(function(r){
+        if (r.status === 401) { showKey(true); throw new Error("нужен ключ"); }
+        if (!r.ok) throw new Error("HTTP " + r.status);
+        return r.blob();
+      })
+      .then(function(blob){
+        var u = URL.createObjectURL(blob);
+        ATT_URLS[id] = u;
+        return u;
+      })
+      .catch(function(e){
+        ATT_PENDING[id] = null;
+        throw e;
+      });
+  }
+  return ATT_PENDING[id];
+}
+
+function fallbackCopyText(text){
+  var ta = document.createElement("textarea");
+  ta.value = text;
+  ta.style.position = "fixed";
+  ta.style.left = "-9999px";
+  ta.style.opacity = "0";
+  document.body.appendChild(ta);
+  ta.focus();
+  ta.select();
+  var ok = false;
+  try { ok = document.execCommand("copy"); } catch(e) { ok = false; }
+  document.body.removeChild(ta);
+  return ok;
+}
+
+function copyText(text){
+  if (window.isSecureContext && navigator.clipboard && navigator.clipboard.writeText) {
+    return navigator.clipboard.writeText(text).then(function(){ return true; },
+      function(){ return fallbackCopyText(text); });
+  }
+  return Promise.resolve(fallbackCopyText(text));
+}
+
+function blobToPng(blob){
+  if (blob.type === "image/png") return Promise.resolve(blob);
+  return new Promise(function(resolve, reject){
+    var url = URL.createObjectURL(blob);
+    var img = new Image();
+    img.onload = function(){
+      try {
+        var c = document.createElement("canvas");
+        c.width = img.naturalWidth;
+        c.height = img.naturalHeight;
+        c.getContext("2d").drawImage(img, 0, 0);
+        URL.revokeObjectURL(url);
+        c.toBlob(function(b){ if (b) resolve(b); else reject(new Error("canvas toBlob failed")); }, "image/png");
+      } catch(e) { URL.revokeObjectURL(url); reject(e); }
+    };
+    img.onerror = function(){ URL.revokeObjectURL(url); reject(new Error("не удалось декодировать изображение")); };
+    img.src = url;
+  });
+}
+
+function copyImage(m){
+  if (!(window.isSecureContext && navigator.clipboard && navigator.clipboard.write && window.ClipboardItem)) {
+    return Promise.reject(new Error("браузер не даёт положить картинку в буфер по HTTP — откройте её и скопируйте вручную (нужен HTTPS или localhost)"));
+  }
+  return attachmentUrl(m.id)
+    .then(function(u){ return fetch(u); })
+    .then(function(r){ return r.blob(); })
+    .then(function(blob){ return blobToPng(blob); })
+    .then(function(png){
+      var item = new ClipboardItem({ "image/png": png });
+      return navigator.clipboard.write([item]);
+    });
+}
+
+async function copyMsg(m){
+  try {
+    if (m.kind === "image") {
+      await copyImage(m);
+    } else {
+      var ok = await copyText(m.text || "");
+      if (!ok) throw new Error("браузер запретил копирование");
+    }
+    err("");
+    toast("скопировано в буфер");
+  } catch(e) {
+    err("Не удалось положить в буфер: " + (e && e.message ? e.message : e));
+    if (m.kind === "image") {
+      attachmentUrl(m.id).then(function(u){ window.open(u, "_blank"); }).catch(function(){});
+    }
+  }
+}
+
+function downloadAttachment(m){
+  attachmentUrl(m.id).then(function(u){
+    var a = document.createElement("a");
+    a.href = u;
+    a.download = m.name || "image.png";
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+  }).catch(function(e){ err("Не удалось скачать изображение: " + (e && e.message ? e.message : e)); });
+}
+
+function renderMsgs(){
+  var t = currentTab();
+  var box = document.getElementById("msgs");
+  if (!t) {
+    box.innerHTML = "";
+    var e0 = document.createElement("div");
+    e0.className = "empty";
+    e0.textContent = "Нет чатов. Нажми «+ Новый чат».";
+    box.appendChild(e0);
+    lastSig = "";
+    return;
+  }
+  var sig = t.id + "|" + t.messages.map(function(m){
+    return [m.id, m.ts, m.out ? 1 : 0, m.status, m.kind, m.text, m.size, m.hasFile].join("\u0001");
+  }).join("\u0002");
+  if (sig === lastSig && t.id === lastTabShown) return;
+  var nearBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 80;
+  var switched = t.id !== lastTabShown;
+  lastSig = sig;
+  lastTabShown = t.id;
+  box.innerHTML = "";
+  if (!t.messages.length) {
+    var e = document.createElement("div");
+    e.className = "empty";
+    e.textContent = t.peer
+      ? "Чат с " + t.peer + ". Напишите сообщение — оно уйдёт в менеджер на том ПК."
+      : "Локальный чат. Чтобы общаться между компьютерами, укажите ПК (IP или IP:порт) и сохраните.";
+    box.appendChild(e);
+    return;
+  }
+  t.messages.forEach(function(m){
+    var d = document.createElement("div");
+    d.className = "msg " + (m.out ? "out" : "in");
+    var meta = document.createElement("div");
+    meta.className = "meta";
+    var au = document.createElement("span");
+    au.className = "author";
+    au.textContent = ChatView.authorLabel(m);
+    meta.appendChild(au);
+    var tm = document.createElement("span");
+    tm.textContent = ChatView.formatTime(m.ts);
+    meta.appendChild(tm);
+    var st = ChatView.statusLabel(m);
+    if (st) {
+      var sl = document.createElement("span");
+      sl.className = "status " + statusClass(m.status);
+      sl.textContent = st;
+      meta.appendChild(sl);
+    }
+    d.appendChild(meta);
+    if (m.kind === "image") {
+      if (m.hasFile) {
+        var img = document.createElement("img");
+        img.className = "att";
+        img.alt = m.name || "изображение";
+        img.title = "Открыть в новой вкладке";
+        img.addEventListener("click", function(){
+          attachmentUrl(m.id).then(function(u){ window.open(u, "_blank"); }).catch(function(){});
+        });
+        d.appendChild(img);
+        attachmentUrl(m.id).then(function(u){
+          if (img.parentNode === d) img.src = u;
+        }).catch(function(e){
+          if (img.parentNode !== d) return;
+          var ph = document.createElement("div");
+          ph.className = "attmsg";
+          ph.textContent = "не удалось загрузить изображение: " + (e && e.message ? e.message : e);
+          img.parentNode.replaceChild(ph, img);
+        });
+      } else {
+        var missing = document.createElement("div");
+        missing.className = "attmsg";
+        missing.textContent = "файл изображения недоступен на этом менеджере";
+        d.appendChild(missing);
+      }
+      var sub = document.createElement("div");
+      sub.className = "attmsg";
+      sub.textContent = (m.name || "изображение") + (m.size ? " · " + ChatView.formatSize(m.size) : "");
+      d.appendChild(sub);
+      if (m.text) {
+        var cap = document.createElement("div");
+        cap.className = "text";
+        cap.textContent = m.text;
+        d.appendChild(cap);
+      }
+    } else {
+      var tx = document.createElement("div");
+      tx.className = "text";
+      tx.textContent = m.text;
+      d.appendChild(tx);
+    }
+    var acts = document.createElement("div");
+    acts.className = "macts";
+    var cp = document.createElement("button");
+    cp.type = "button";
+    cp.className = "btn small";
+    cp.textContent = m.kind === "image" ? "В буфер" : "Копировать";
+    cp.title = m.kind === "image"
+      ? "Положить изображение в буфер обмена этого компьютера"
+      : "Положить текст в буфер обмена этого компьютера";
+    cp.addEventListener("click", function(){ copyMsg(m); });
+    acts.appendChild(cp);
+    if (m.kind === "image" && m.hasFile) {
+      var dl = document.createElement("button");
+      dl.type = "button";
+      dl.className = "btn small";
+      dl.textContent = "Скачать";
+      dl.addEventListener("click", function(){ downloadAttachment(m); });
+      acts.appendChild(dl);
+    }
+    d.appendChild(acts);
+    var del = document.createElement("button");
+    del.type = "button";
+    del.className = "del";
+    del.title = "Удалить сообщение";
+    del.textContent = "×";
+    del.addEventListener("click", function(){ deleteMsg(t.id, m.id); });
+    d.appendChild(del);
+    box.appendChild(d);
+  });
+  if (switched || nearBottom) box.scrollTop = box.scrollHeight;
+}
+
+function applyData(raw, force){
+  var next = ChatView.normalizeState(raw);
+  var changed = force || next.rev !== DATA.rev ||
+    !currentTab() || next.tabs.every(function(t){ return t.id !== SELECTED; });
+  DATA = next;
+  if (!currentTab() && DATA.tabs.length) SELECTED = DATA.tabs[0].id;
+  document.getElementById("mePill").textContent = "я: " + (DATA.me || "—");
+  if (changed) {
+    renderTabs();
+    fillToolbar(force);
+  }
+  if (force) lastSig = "";
+  renderMsgs();
+  toast();
+}
+
+async function load(force){
+  if (loading) return;
+  loading = true;
+  try {
+    var r = await fetch("/manager/chat", { headers: authHeaders() });
+    if (r.status === 401) { showKey(true); return; }
+    if (!r.ok) { err("Ошибка менеджера: HTTP " + r.status); return; }
+    showKey(false);
+    err("");
+    var raw = await r.json();
+    applyData(raw, !!force);
+  } catch(e) {
+    err("Нет связи с менеджером: " + e.message);
+  } finally {
+    loading = false;
+  }
+}
+
+async function postJson(url, payload){
+  var r = await fetch(url, { method:"POST", headers: authHeaders(), body: JSON.stringify(payload) });
+  if (r.status === 401) { showKey(true); return null; }
+  var d = null;
+  try { d = await r.json(); } catch(e) { d = null; }
+  if (!r.ok || !d || !d.ok) {
+    err((d && d.error) ? d.error : ("HTTP " + r.status));
+    return null;
+  }
+  err("");
+  return d;
+}
+
+async function createTab(){
+  var n = DATA.tabs.length + 1;
+  var names = {};
+  DATA.tabs.forEach(function(t){ names[t.name] = true; });
+  var name = "Чат " + n;
+  while (names[name]) { n++; name = "Чат " + n; }
+  var d = await postJson("/manager/chat/tab", { action:"create", name:name, peer:"" });
+  if (!d) return;
+  SELECTED = d.id;
+  try { localStorage.setItem("strata_chat_tab", SELECTED); } catch(e) {}
+  await load(true);
+  document.getElementById("tabName").focus();
+  document.getElementById("tabName").select();
+}
+
+async function saveTab(){
+  var t = currentTab();
+  if (!t) return;
+  var d = await postJson("/manager/chat/tab", {
+    action:"update", id:t.id,
+    name:document.getElementById("tabName").value,
+    peer:document.getElementById("tabPeer").value
+  });
+  if (!d) return;
+  await load(true);
+  fillToolbar(true);
+  toast("сохранено");
+  document.getElementById("input").focus();
+}
+
+async function deleteTab(){
+  var t = currentTab();
+  if (!t) return;
+  if (!confirm("Удалить чат \"" + t.name + "\" вместе с сообщениями?")) return;
+  var d = await postJson("/manager/chat/tab", { action:"delete", id:t.id });
+  if (!d) return;
+  SELECTED = "";
+  try { localStorage.removeItem("strata_chat_tab"); } catch(e) {}
+  await load(true);
+}
+
+async function deleteMsg(tabId, msgId){
+  if (!confirm("Удалить сообщение?\nЕсли вкладка связана с другим ПК, оно удалится и там.")) return;
+  var d = await postJson("/manager/chat/delete", { tab:tabId, id:msgId });
+  if (!d) return;
+  await load(true);
+  toast("сообщение удалено");
+}
+
+async function sendMsg(){
+  var t = currentTab();
+  if (!t) return;
+  var input = document.getElementById("input");
+  var text = input.value;
+  if (!text.trim()) return;
+  var d = await postJson("/manager/chat/send", { tab:t.id, text:text });
+  if (!d) return;
+  input.value = "";
+  await load(true);
+  input.focus();
+}
+
+function blobToBase64(blob){
+  return new Promise(function(resolve, reject){
+    var fr = new FileReader();
+    fr.onload = function(){
+      var s = String(fr.result || "");
+      var i = s.indexOf(",");
+      resolve(i >= 0 ? s.slice(i + 1) : s);
+    };
+    fr.onerror = function(){ reject(new Error("не удалось прочитать файл")); };
+    fr.readAsDataURL(blob);
+  });
+}
+
+async function sendImageBlob(blob, name){
+  var t = currentTab();
+  if (!t) return false;
+  if (!blob) return false;
+  if (blob.size > 10 * 1024 * 1024) { err("Картинка больше 10 МБ — уменьшите скриншот."); return false; }
+  toast("отправка изображения…");
+  try {
+    var b64 = await blobToBase64(blob);
+    var d = await postJson("/manager/chat/send", { tab:t.id, kind:"image", name:name || "clipboard.png", data:b64 });
+    if (!d) return false;
+    await load(true);
+    toast("изображение отправлено");
+    return true;
+  } catch(e) {
+    err("Не удалось отправить изображение: " + (e && e.message ? e.message : e));
+    return false;
+  }
+}
+
+async function pasteFromClipboard(){
+  var t = currentTab();
+  if (!t) return;
+  if (!(window.isSecureContext && navigator.clipboard && navigator.clipboard.read)) {
+    err("Браузер не даёт читать буфер по HTTP. Нажмите Ctrl+V в поле ввода — текст или скриншот уйдут в чат.");
+    document.getElementById("input").focus();
+    return;
+  }
+  try {
+    var items = await navigator.clipboard.read();
+    var text = "";
+    var imgBlob = null;
+    var imgType = "";
+    for (var i = 0; i < items.length; i++) {
+      var types = items[i].types || [];
+      for (var j = 0; j < types.length; j++) {
+        var ty = types[j];
+        if (ty === "text/plain" && !text) {
+          var tb = await items[i].getType(ty);
+          text = await tb.text();
+        } else if (ty.indexOf("image/") === 0 && !imgBlob) {
+          imgBlob = await items[i].getType(ty);
+          imgType = ty;
+        }
+      }
+    }
+    if (text.trim()) {
+      var d = await postJson("/manager/chat/send", { tab:t.id, text:text });
+      if (!d) return;
+      await load(true);
+      err("");
+      toast("текст из буфера отправлен");
+      return;
+    }
+    if (imgBlob) {
+      var ext = imgType.split("/")[1] || "png";
+      if (ext === "jpeg") ext = "jpg";
+      await sendImageBlob(imgBlob, "clipboard." + ext);
+      return;
+    }
+    err("В буфере нет текста или картинки");
+  } catch(e) {
+    err("Не удалось прочитать буфер: " + (e && e.message ? e.message : e) + ". Нажмите Ctrl+V в поле ввода.");
+    document.getElementById("input").focus();
+  }
+}
+
+// Ctrl+V with an image (screenshot) sends it as an image message; plain text pastes normally.
+document.addEventListener("paste", function(e){
+  var t = currentTab();
+  if (!t) return;
+  var cd = e.clipboardData;
+  if (!cd) return;
+  var img = null;
+  if (cd.items) {
+    for (var i = 0; i < cd.items.length; i++) {
+      var it = cd.items[i];
+      if (it.kind === "file" && /^image\//.test(it.type)) { img = it.getAsFile(); break; }
+    }
+  }
+  var txt = "";
+  try { txt = cd.getData ? (cd.getData("text/plain") || "") : ""; } catch(err) { txt = ""; }
+  if (img && !txt.trim()) {
+    e.preventDefault();
+    sendImageBlob(img, img.name || "clipboard.png");
+  }
+});
+
+document.getElementById("btnSave").addEventListener("click", saveTab);
+document.getElementById("btnDelete").addEventListener("click", deleteTab);
+document.getElementById("btnSend").addEventListener("click", sendMsg);
+document.getElementById("btnPaste").addEventListener("click", pasteFromClipboard);
+document.getElementById("input").addEventListener("keydown", function(e){
+  if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); sendMsg(); }
+});
+document.getElementById("tabName").addEventListener("keydown", function(e){
+  if (e.key === "Enter") { e.preventDefault(); saveTab(); }
+});
+document.getElementById("tabPeer").addEventListener("keydown", function(e){
+  if (e.key === "Enter") { e.preventDefault(); saveTab(); }
+});
+
+load(true);
+setInterval(function(){ if (!document.hidden) load(false); }, 1200);
+</script>
+</body>
+</html>

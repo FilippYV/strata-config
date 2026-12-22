@@ -79,6 +79,28 @@ test('base URL and port fall back when the manager payload omits them', () => {
   assert.equal(provider.name, 'Strata manager (8080) - Qwen4 / Gyro-M');
 });
 
+test('custom host/IP from the page replaces baseURL in JSON and instructions', () => {
+  const data = sample();
+  assert.equal(view.baseUrl(data, '100.112.148.4'), 'http://100.112.148.4:8080/v1');
+  assert.equal(view.baseUrl(data, ' 100.112.148.4 '), 'http://100.112.148.4:8080/v1');
+  assert.equal(view.baseUrl(data, '100.112.148.4:9000'), 'http://100.112.148.4:9000/v1');
+  assert.equal(view.baseUrl(data, 'http://my-host:8080/v1/'), 'http://my-host:8080/v1');
+  assert.equal(view.baseUrl(data, ''), 'http://localhost:8080/v1', 'empty falls back to the manager default');
+
+  const provider = view.buildProvider(data, '1080 Ti', null, '100.112.148.4');
+  assert.equal(provider.settings.baseURL, 'http://100.112.148.4:8080/v1');
+  const parsed = JSON.parse(view.buildProviderJson(data, '1080 Ti', null, '100.112.148.4'));
+  assert.equal(parsed.strata_engine.settings.baseURL, 'http://100.112.148.4:8080/v1');
+  assert.doesNotMatch(view.buildProviderJson(data, '1080 Ti', null, '100.112.148.4'), /localhost/);
+
+  const text = view.buildInstructions(data, '1080 Ti', null, '100.112.148.4');
+  assert.match(text, /baseURL — http:\/\/100\.112\.148\.4:8080\/v1/);
+  assert.doesNotMatch(text, /localhost/);
+  const marker = 'Блок для providers.strata_engine:\n\n';
+  const block = JSON.parse(text.slice(text.indexOf(marker) + marker.length));
+  assert.equal(block.strata_engine.settings.baseURL, 'http://100.112.148.4:8080/v1');
+});
+
 test('unknown group falls back to the first group; empty data does not throw', () => {
   const data = sample();
   assert.equal(view.findGroup(data, 'Nope').name, '1080 Ti');
@@ -164,6 +186,10 @@ test('harness.html and the dashboard wire up the page, the checklist and copy bu
   const html = fs.readFileSync(path.join(__dirname, '..', 'harness.html'), 'utf8');
   assert.match(html, /<script src="\/harness-view\.js"><\/script>/);
   assert.match(html, /id="groupSel"/);
+  assert.match(html, /id="hostInput"/);
+  assert.match(html, /strata_harness_host/);
+  assert.match(html, /HarnessView\.buildProviderJson\(DATA, name, ids, HOST\)/);
+  assert.match(html, /HarnessView\.buildInstructions\(DATA, name, ids, HOST\)/);
   assert.match(html, /id="modelPick"/);
   assert.match(html, /id="pickAll"/);
   assert.match(html, /id="pickNone"/);
@@ -171,8 +197,6 @@ test('harness.html and the dashboard wire up the page, the checklist and copy bu
   assert.match(html, /cb\.type = "checkbox"/);
   assert.match(html, /data-id/);
   assert.match(html, /function selectedIds\(\)/);
-  assert.match(html, /HarnessView\.buildProviderJson\(DATA, name, ids\)/);
-  assert.match(html, /HarnessView\.buildInstructions\(DATA, name, ids\)/);
   assert.match(html, /id="jsonOut"/);
   assert.match(html, /id="instrOut"/);
   assert.match(html, /id="copyJson"/);
@@ -188,10 +212,13 @@ test('harness.html and the dashboard wire up the page, the checklist and copy bu
     assert.ok(onclick, 'copy button ' + id + ' must call copyBlock');
   }
   const dash = fs.readFileSync(path.join(__dirname, '..', 'dashboard.html'), 'utf8');
-  const modelsAt = dash.indexOf('<h2>Модели</h2>');
+  const heroAt = dash.indexOf('<div class="card hero"');
+  const chatAt = dash.indexOf('href="/chat"');
   const linkAt = dash.indexOf('href="/harness"');
-  assert.ok(modelsAt >= 0 && linkAt > modelsAt,
-    'the Harness button must sit near the Models section, not in the top bar');
+  assert.ok(heroAt > 0 && chatAt > 0 && chatAt < heroAt,
+    'the Chat button must sit in the top bar');
+  assert.ok(linkAt > 0 && linkAt < heroAt,
+    'the Harness button must sit in the top bar next to Chat and the clock');
   assert.match(dash, /Импортировать в Harness/);
 });
 

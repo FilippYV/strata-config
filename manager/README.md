@@ -85,6 +85,22 @@ curl -X POST http://127.0.0.1:8080/manager/stop
 или группы изменились в менеджере, нажмите **Reload config** на `/dash` и обновите
 страницу.
 
+## Чат `/chat`
+
+Страница `http://127.0.0.1:8080/chat` и вкладка **Chat** в окне менеджера — общий чат
+между компьютерами (вкладки, текст, картинки до 10 МБ в `chat-files\`, буфер обмена).
+История хранится в `chat.json` рядом с менеджером; вкладку можно привязать к другому
+менеджеру (`IP:порт`), сообщения уходят в его `/manager/chat/inbox` с ключом движка.
+
+## Температура и мощность CPU
+
+`manager\temp-service\` — служба `StrataCpuTemp` (LocalSystem, автозапуск), читает
+температуру и мощность CPU через LibreHardwareMonitorLib и подписанный драйвер PawnIO,
+пишет `%ProgramData%\Strata\cpu-temp.json`. Менеджер отдаёт значения в
+`/manager/state` (`cpu_temp`, `cpu_power`) и показывает в дашборде. Установка от
+администратора: `temp-service\install-cputemp-service.cmd`; удаление —
+`uninstall-cputemp-service.cmd`. DLL/EXE службы в git не входят.
+
 ## Ограничения
 
 - Код рассчитан на семейство Gyro: канонические имена собираются как
@@ -101,6 +117,6 @@ curl -X POST http://127.0.0.1:8080/manager/stop
   или `strata launch --stop`.
 - `manager.exe` привязан к своей папке: `router.json`, `dashboard.html`,
   `dashboard-view.js`, `harness.html` и `harness-view.js` должны лежать рядом с exe.
-- Тесты: `manager\test.bat` (Node: `dashboard-view` и `harness-view`, C#: состояния
-  менеджера и `/manager/harness`, интеграционный тест с фейковым `strata` — без GPU
-  и реальной модели).
+- Тесты: `manager\test.bat` (Node: `dashboard-view`, `harness-view`, `chat-view`,
+  C#: состояния менеджера и `/manager/harness`, интеграционные тесты с фейковым
+  `strata` и чатом — без GPU и реальной модели).

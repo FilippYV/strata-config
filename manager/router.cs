@@ -66,6 +66,8 @@ namespace StrataManager
       if (path == "/dashboard-view.js") { ServeDashboardAsset(ctx, "dashboard-view.js", "text/javascript"); return; }
       if (path == "/harness" || path == "/harness/") { ServeDashboardAsset(ctx, "harness.html", "text/html"); return; }
       if (path == "/harness-view.js") { ServeDashboardAsset(ctx, "harness-view.js", "text/javascript"); return; }
+      if (path == "/chat" || path == "/chat/") { ServeDashboardAsset(ctx, "chat.html", "text/html"); return; }
+      if (path == "/chat-view.js") { ServeDashboardAsset(ctx, "chat-view.js", "text/javascript"); return; }
       if (path == "/settings" || path == "/config" || path == "/health") {
         // the engine's own settings endpoints: the dashboard edits sampling defaults
         // through them, and the engine's web UI expects them on the same origin too.
@@ -126,7 +128,8 @@ namespace StrataManager
     internal static bool IsDashboardAsset(string path)
     {
       return path == "/dash" || path == "/dash/" || path == "/dashboard-view.js"
-        || path == "/harness" || path == "/harness/" || path == "/harness-view.js";
+        || path == "/harness" || path == "/harness/" || path == "/harness-view.js"
+        || path == "/chat" || path == "/chat/" || path == "/chat-view.js";
     }
 
     private void HandleApi(HttpListenerContext ctx, string path)
@@ -270,7 +273,127 @@ namespace StrataManager
           "\",\"result\":\"" + Escape(r.Message) + "\"}");
         return;
       }
+      if (path == "/manager/chat") { WriteJson(ctx, 200, Chat.StateJson()); return; }
+      if (path == "/manager/chat/send") {
+        Dictionary<string, object> d = ParseChatBody(ctx);
+        if (d == null) return;
+        string err;
+        string kind = Json.Str(d, "kind", "text");
+        string id = "";
+        if (kind == "image") {
+          string b64 = Json.Str(d, "data", "");
+          if (b64.Length > ((ChatStore.MaxImageBytes + 2) / 3) * 4 + 16) {
+            WriteJson(ctx, 400, "{\"ok\":false,\"error\":\"image too large (max " +
+              (ChatStore.MaxImageBytes / (1024 * 1024)) + " MB)\"}");
+            return;
+          }
+          byte[] bytes;
+          try { bytes = Convert.FromBase64String(b64); }
+          catch { WriteJson(ctx, 400, "{\"ok\":false,\"error\":\"invalid base64 image\"}"); return; }
+          id = Chat.SendImage(Json.Str(d, "tab", ""), bytes, Json.Str(d, "text", ""),
+            Json.Str(d, "name", ""), out err);
+        } else if (kind == "text" || kind.Length == 0) {
+          id = Chat.Send(Json.Str(d, "tab", ""), Json.Str(d, "text", ""), out err);
+        } else {
+          WriteJson(ctx, 400, "{\"ok\":false,\"error\":\"unknown message kind\"}");
+          return;
+        }
+        if (err.Length > 0) { WriteJson(ctx, 400, "{\"ok\":false,\"error\":\"" + Escape(err) + "\"}"); return; }
+        WriteJson(ctx, 200, "{\"ok\":true,\"id\":\"" + Escape(id) + "\"}");
+        return;
+      }
+      if (path == "/manager/chat/file") {
+        if (ctx.Request.HttpMethod != "GET") { WriteJson(ctx, 405, "{\"ok\":false,\"error\":\"GET only\"}"); return; }
+        string fpath, mime;
+        long size;
+        if (!Chat.FindAttachment(QueryValue(q, "id"), out fpath, out mime, out size)) {
+          WriteJson(ctx, 404, "{\"ok\":false,\"error\":\"attachment not found\"}");
+          return;
+        }
+        try {
+          using (FileStream fs = new FileStream(fpath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite)) {
+            ctx.Response.StatusCode = 200;
+            ctx.Response.ContentType = mime;
+            ctx.Response.Headers["Cache-Control"] = "private, max-age=3600";
+            ctx.Response.Headers["X-Content-Type-Options"] = "nosniff";
+            ctx.Response.ContentLength64 = fs.Length;
+            byte[] buf = new byte[65536];
+            int n;
+            while ((n = fs.Read(buf, 0, buf.Length)) > 0) ctx.Response.OutputStream.Write(buf, 0, n);
+            ctx.Response.Close();
+          }
+        } catch (Exception) {
+          try { ctx.Response.Abort(); } catch { }
+        }
+        return;
+      }
+      if (path == "/manager/chat/tab") {
+        Dictionary<string, object> d = ParseChatBody(ctx);
+        if (d == null) return;
+        string action = Json.Str(d, "action", "");
+        string err = "";
+        if (action == "create") {
+          string id = Chat.CreateTab(Json.Str(d, "name", ""), Json.Str(d, "peer", ""));
+          WriteJson(ctx, 200, "{\"ok\":true,\"id\":\"" + Escape(id) + "\"}");
+          return;
+        }
+        if (action == "update" || action == "delete") {
+          string id = Json.Str(d, "id", "");
+          string res = action == "update"
+            ? Chat.UpdateTab(id, Json.Str(d, "name", ""), Json.Str(d, "peer", ""), out err)
+            : Chat.DeleteTab(id, out err);
+          if (err.Length > 0) { WriteJson(ctx, 400, "{\"ok\":false,\"error\":\"" + Escape(err) + "\"}"); return; }
+          WriteJson(ctx, 200, "{\"ok\":true,\"id\":\"" + Escape(res) + "\"}");
+          return;
+        }
+        WriteJson(ctx, 400, "{\"ok\":false,\"error\":\"unknown action\"}");
+        return;
+      }
+      if (path == "/manager/chat/inbox") {
+        Dictionary<string, object> d = ParseChatBody(ctx);
+        if (d == null) return;
+        string ip = ctx.Request.RemoteEndPoint != null ? ctx.Request.RemoteEndPoint.Address.ToString() : "";
+        string kind = Json.Str(d, "kind", "");
+        if (kind == "image") {
+          Chat.ReceiveImage(Json.Str(d, "from", ""), Json.Str(d, "text", ""),
+            (long)Json.Num(d, "ts", 0), Json.Str(d, "id", ""), ip, Json.Int(d, "port", Cfg.PublicPort),
+            Json.Str(d, "name", ""), Json.Str(d, "data", ""));
+          WriteJson(ctx, 200, "{\"ok\":true}");
+          return;
+        }
+        Chat.Receive(kind, Json.Str(d, "from", ""), Json.Str(d, "text", ""),
+          (long)Json.Num(d, "ts", 0), Json.Str(d, "id", ""), ip, Json.Int(d, "port", Cfg.PublicPort));
+        WriteJson(ctx, 200, "{\"ok\":true}");
+        return;
+      }
+      if (path == "/manager/chat/delete") {
+        Dictionary<string, object> d = ParseChatBody(ctx);
+        if (d == null) return;
+        string err;
+        bool ok = Chat.DeleteMessage(Json.Str(d, "tab", ""), Json.Str(d, "id", ""), out err);
+        if (!ok) { WriteJson(ctx, 400, "{\"ok\":false,\"error\":\"" + Escape(err) + "\"}"); return; }
+        WriteJson(ctx, 200, "{\"ok\":true}");
+        return;
+      }
       WriteJson(ctx, 404, "{\"error\":{\"code\":\"not_found\"}}");
+    }
+
+    private Dictionary<string, object> ParseChatBody(HttpListenerContext ctx)
+    {
+      string text = "";
+      try {
+        byte[] body = ReadBody(ctx.Request.InputStream);
+        if (body != null && body.Length > 0) text = Encoding.UTF8.GetString(body);
+      } catch (Exception ex) {
+        WriteJson(ctx, 400, "{\"ok\":false,\"error\":\"" + Escape(ex.Message) + "\"}");
+        return null;
+      }
+      Dictionary<string, object> d = Json.Parse(text);
+      if (d == null) {
+        WriteJson(ctx, 400, "{\"ok\":false,\"error\":\"invalid JSON body\"}");
+        return null;
+      }
+      return d;
     }
 
     // keep-warm flag straight from the query: `?on=1`, `?on=yes`, `?on=off` all mean what
@@ -548,13 +671,21 @@ namespace StrataManager
         // the engine's current /metrics reports the card as flat hardware fields, not as
         // a "gpus" list: make the same shape the dashboard renders for either layout
         Dictionary<string, object> hw = Json.Dict(Json.Get(metrics, "hardware"));
+        Dictionary<string, object> hws = Json.Dict(Json.Get(metrics, "hardware_static"));
         if (hw != null && Json.Num(hw, "gpu_mem_total", 0) > 0) {
           Dictionary<string, object> flat = new Dictionary<string, object>();
-          flat["name"] = Json.Str(hw, "gpu_name", "GPU");
+          flat["name"] = Json.Str(hws, "gpu_name", Json.Str(hw, "gpu_name", "GPU"));
+          flat["index"] = 0;
           flat["mem_used"] = Json.Num(hw, "gpu_mem_used", 0);
           flat["mem_total"] = Json.Num(hw, "gpu_mem_total", 0);
           flat["util"] = Json.Num(hw, "gpu_util", 0);
           flat["temp"] = Json.Num(hw, "gpu_temp", 0);
+          flat["power"] = Json.Num(hw, "gpu_power", 0);
+          flat["power_limit"] = Json.Num(hw, "gpu_power_limit", 0);
+          flat["pcie_gen"] = Json.Num(hw, "gpu_pcie_gen", 0);
+          flat["pcie_gen_max"] = Json.Num(hw, "gpu_pcie_gen_max", 0);
+          flat["pcie_width"] = Json.Num(hw, "gpu_pcie_width", 0);
+          flat["pcie_rx_mb"] = Json.Num(hw, "gpu_pcie_rx_mb", 0);
           dashGpus.Add(flat);
         }
       }
@@ -562,21 +693,76 @@ namespace StrataManager
         Dictionary<string, object> g = dashGpus[i];
         if (i > 0) sb.Append(',');
         sb.Append("{\"name\":\"" + Escape(Json.Str(g, "name", "gpu")) + "\"");
+        sb.Append(",\"index\":" + Json.Int(g, "index", i));
         sb.Append(",\"mem_used\":" + Json.Num(g, "mem_used", 0).ToString("F0", CultureInfo.InvariantCulture));
         sb.Append(",\"mem_total\":" + Json.Num(g, "mem_total", 0).ToString("F0", CultureInfo.InvariantCulture));
         sb.Append(",\"util\":" + Json.Num(g, "util", 0).ToString("F1", CultureInfo.InvariantCulture));
         sb.Append(",\"temp\":" + Json.Num(g, "temp", 0).ToString("F1", CultureInfo.InvariantCulture));
+        sb.Append(",\"power\":" + Json.Num(g, "power", 0).ToString("F1", CultureInfo.InvariantCulture));
+        sb.Append(",\"power_limit\":" + Json.Num(g, "power_limit", 0).ToString("F0", CultureInfo.InvariantCulture));
+        sb.Append(",\"pcie_gen\":" + Json.Int(g, "pcie_gen", 0));
+        sb.Append(",\"pcie_gen_max\":" + Json.Int(g, "pcie_gen_max", 0));
+        sb.Append(",\"pcie_width\":" + Json.Int(g, "pcie_width", 0));
+        sb.Append(",\"pcie_rx_mb\":" + Json.Num(g, "pcie_rx_mb", 0).ToString("F1", CultureInfo.InvariantCulture));
         sb.Append('}');
       }
       sb.Append(']');
       sb.Append(",\"ram_used\":" + RamUsed().ToString("F0", CultureInfo.InvariantCulture));
       sb.Append(",\"ram_total\":" + RamTotal().ToString("F0", CultureInfo.InvariantCulture));
       sb.Append(",\"cpu\":" + CpuPct().ToString("F1", CultureInfo.InvariantCulture));
+      double? cpuTemp, cpuPower;
+      string cpuTempSource, cpuTempError, cpuPowerSource;
+      ReadCpuState(out cpuTemp, out cpuTempSource, out cpuTempError, out cpuPower, out cpuPowerSource);
+      sb.Append(",\"cpu_temp\":" + (cpuTemp.HasValue ? cpuTemp.Value.ToString("F1", CultureInfo.InvariantCulture) : "null"));
+      sb.Append(",\"cpu_temp_source\":\"" + Escape(cpuTempSource) + "\"");
+      sb.Append(",\"cpu_temp_error\":\"" + Escape(cpuTempError) + "\"");
+      sb.Append(",\"cpu_power\":" + (cpuPower.HasValue ? cpuPower.Value.ToString("F1", CultureInfo.InvariantCulture) : "null"));
+      sb.Append(",\"cpu_power_source\":\"" + Escape(cpuPowerSource) + "\"");
       sb.Append(",\"log\":[");
       List<string> tail = LogTail(6);
       for (int i = 0; i < tail.Count; i++) { if (i > 0) sb.Append(','); sb.Append("\"" + Escape(tail[i]) + "\""); }
       sb.Append("]}");
       return sb.ToString();
+    }
+
+    // CPU temperature and package power come from the StrataCpuTemp service (LocalSystem):
+    // it reads LHM/PawnIO and writes %ProgramData%\Strata\cpu-temp.json every 2 s. A file
+    // older than 15 s is ignored so a dead service cannot leave stale values on screen.
+    private static void ReadCpuState(out double? temp, out string source, out string error, out double? power, out string powerSource)
+    {
+      temp = null;
+      source = "";
+      error = "";
+      power = null;
+      powerSource = "";
+      try {
+        string path = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "Strata", "cpu-temp.json");
+        if (!File.Exists(path)) { error = "cpu-temp service not installed"; return; }
+        string text;
+        using (FileStream fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+        using (StreamReader sr = new StreamReader(fs, Encoding.UTF8)) text = sr.ReadToEnd();
+        Dictionary<string, object> d = Json.Parse(text);
+        if (d == null) { error = "bad cpu-temp.json"; return; }
+        long ts = (long)Json.Num(d, "ts", 0);
+        long now = (long)(DateTime.UtcNow - new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc)).TotalSeconds;
+        if (ts <= 0 || now - ts > 15) { error = "cpu-temp service is stale"; return; }
+        source = Json.Str(d, "source", "");
+        powerSource = Json.Str(d, "power_source", "");
+        if (!Json.Bool(d, "ok", false)) { error = Json.Str(d, "error", "cpu temp unavailable"); return; }
+        object tv = Json.Get(d, "temp_c");
+        if (tv != null) {
+          double v;
+          if (double.TryParse(Convert.ToString(tv, CultureInfo.InvariantCulture), NumberStyles.Any, CultureInfo.InvariantCulture, out v)) temp = v;
+          else error = "bad temp_c in cpu-temp.json";
+        } else error = "no temp_c in cpu-temp.json";
+        object pv = Json.Get(d, "power_w");
+        if (pv != null) {
+          double p;
+          if (double.TryParse(Convert.ToString(pv, CultureInfo.InvariantCulture), NumberStyles.Any, CultureInfo.InvariantCulture, out p) && p > 0) power = p;
+        }
+      } catch (Exception ex) {
+        error = ex.Message;
+      }
     }
 
     private void ServeDashboard(HttpListenerContext ctx)

@@ -32,9 +32,9 @@ namespace StrataManager
     public int PublicPort = 8080;
     public int EnginePort = 8081;
     public string EngineAccess = "local";
-    public string StrataCmd = @"C:\strata\terminal\current\bin\strata.cmd";
-    public string ApiKeyFile = @"C:\strata\api-key.txt";
-    public string WorkDir = @"C:\strata";
+    public string StrataCmd = @"G:\strata\terminal\current\bin\strata.cmd";
+    public string ApiKeyFile = @"G:\strata\api-key.txt";
+    public string WorkDir = @"G:\strata";
     public int SwapTimeoutSeconds = 120;
     // forwarded model requests: a big-context prefill can take many minutes, so the
     // proxy must not use a fixed 300 s timeout
@@ -57,11 +57,11 @@ namespace StrataManager
     public int WarmupPrefillTokens = 1024;
     public string WarmupPrompt = "Write a numbered list of 40 short items about caching.";
     public int WarmupTimeoutSeconds = 120;
-    public string ClockTask = "";
-    public string ClockArgs = "";
-    public string ClockScript = @"";
-    public string GroupsFile = @"C:\strata\manager\groups.json";
-    public string LogFile = @"C:\strata\manager\swaps.log";
+    public string ClockTask = "strata-p100-lock";
+    public string ClockArgs = "-i 0 -ac 715,1328";
+    public string ClockScript = @"G:\strata\scripts\free-gpu.bat";
+    public string GroupsFile = @"G:\strata\manager\groups.json";
+    public string LogFile = @"G:\strata\manager\swaps.log";
     public string DashboardUrl = "http://127.0.0.1:8090/";
     public string SourcePath = "";
     public string ManagerDir = "";

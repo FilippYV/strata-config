@@ -96,10 +96,19 @@ namespace StrataManager
         return;
       }
       metrics = m;
-      List<object> hist = Json.List(Json.Get(m, "history"));
-      Dictionary<string, object> h = hist.Count > 0 ? Json.Dict(hist[hist.Count - 1]) : null;
-      histDecode = h != null ? Json.Numbers(Json.Get(h, "tok_s")) : new double[0];
-      histPrefill = h != null ? Json.Numbers(Json.Get(h, "prefill_tok_s_mean")) : new double[0];
+      // the engine returns history as either {"tok_s":[...],"prefill_tok_s_mean":[...]}
+      // (current) or as a list of per-sample maps (older); accept both
+      object histRaw = Json.Get(m, "history");
+      Dictionary<string, object> histMap = Json.Dict(histRaw);
+      if (histMap != null) {
+        histDecode = Json.Numbers(Json.Get(histMap, "tok_s"));
+        histPrefill = Json.Numbers(Json.Get(histMap, "prefill_tok_s_mean"));
+      } else {
+        List<object> hist = Json.List(histRaw);
+        Dictionary<string, object> h = hist.Count > 0 ? Json.Dict(hist[hist.Count - 1]) : null;
+        histDecode = h != null ? Json.Numbers(Json.Get(h, "tok_s")) : new double[0];
+        histPrefill = h != null ? Json.Numbers(Json.Get(h, "prefill_tok_s_mean")) : new double[0];
+      }
       managerBytes = Process.GetCurrentProcess().WorkingSet64;
     }
 
@@ -164,7 +173,35 @@ namespace StrataManager
       return DecodeLast();
     }
 
-    public double DecodeLast() { return Json.LastNonZero(histDecode); }
+    public double DecodeLast()
+    {
+      double v = Json.LastNonZero(histDecode);
+      if (v > 0) return v;
+      double dec, pre;
+      LastRequestSpeeds(out dec, out pre);
+      return dec;
+    }
+
+    // newest request's decode/prefill speed from the engine /metrics requests list
+    // (same numbers the dashboard's Monitor "last" row shows)
+    private void LastRequestSpeeds(out double dec, out double pre)
+    {
+      dec = 0; pre = 0;
+      List<object> reqs = Json.List(Json.Get(metrics, "requests"));
+      if (reqs.Count == 0) return;
+      Dictionary<string, object> r = Json.Dict(reqs[0]);
+      if (r == null) return;
+      double outTok = Json.Num(r, "output_tokens", 0);
+      double decMs = Json.Num(r, "decode_ms", 0);
+      if (outTok > 0 && decMs > 0) dec = outTok / (decMs / 1000.0);
+      double newTok = Json.Num(r, "prompt_read", 0);
+      if (newTok <= 0) {
+        newTok = Json.Num(r, "prompt_tokens", 0) - Json.Num(r, "reused", 0);
+        if (newTok < 0) newTok = 0;
+      }
+      double promptMs = Json.Num(r, "prompt_ms", 0);
+      if (newTok > 0 && promptMs > 0) pre = newTok / (promptMs / 1000.0);
+    }
 
     public double PrefillLast()
     {
@@ -173,7 +210,11 @@ namespace StrataManager
         double v = Json.Num(live, "prefill_tok_s_mean", 0);
         if (v > 0) return v;
       }
-      return Json.LastNonZero(histPrefill);
+      double hv = Json.LastNonZero(histPrefill);
+      if (hv > 0) return hv;
+      double dec, pre;
+      LastRequestSpeeds(out dec, out pre);
+      return pre;
     }
 
     public double[] DecodeHistory() { return histDecode; }

@@ -31,6 +31,12 @@ namespace StrataManager
   {
     private readonly Config cfg;
     public string ApiKey;
+    // A stop that arrives while `launch` is still loading must abort that load
+    // instead of waiting for it behind swapGate. AbortStart bumps this generation
+    // and kills the running CLI; a start captured under an older generation exits.
+    private readonly object procGate = new object();
+    private long startGeneration;
+    private Process launchProcess;
 
     public Engine(Config c) { cfg = c; ApiKey = Loader.ReadApiKey(c.ApiKeyFile); }
 
@@ -132,7 +138,23 @@ namespace StrataManager
       try { return Json.Parse(so); } catch { return null; }
     }
 
+    public long StartGeneration() { lock (procGate) return startGeneration; }
+
+    private bool Aborted(long generation) { lock (procGate) return generation != startGeneration; }
+
+    public void AbortStart()
+    {
+      Process p;
+      lock (procGate) { startGeneration++; p = launchProcess; }
+      if (p != null) KillTree(p);
+    }
+
     public OpResult Start(string preset)
+    {
+      return Start(preset, StartGeneration());
+    }
+
+    public OpResult Start(string preset, long generation)
     {
       if (string.IsNullOrEmpty(preset)) {
         OpResult bad = new OpResult();
@@ -141,25 +163,32 @@ namespace StrataManager
       }
       string args = "launch --preset " + preset + " --port " + cfg.EnginePort +
         " --access " + cfg.EngineAccess + " --yes --no-tui --restart --output json";
-      return StartWithArgs(args);
+      return StartWithArgs(args, generation);
     }
 
     // starts a model from its saved launch list (falls back to --preset when empty)
     public OpResult Start(Spec spec)
     {
-      if (spec == null) return Start((string)null);
-      if (spec.Launch == null || spec.Launch.Count == 0) return Start(spec.Preset);
-      return StartWithArgs(BuildArgs(spec, false));
+      return Start(spec, StartGeneration());
     }
 
-    private OpResult StartWithArgs(string args)
+    public OpResult Start(Spec spec, long generation)
     {
-      OpResult r = StartOnce(args);
+      if (spec == null) return Start((string)null, generation);
+      if (spec.Launch == null || spec.Launch.Count == 0) return Start(spec.Preset, generation);
+      return StartWithArgs(BuildArgs(spec, false), generation);
+    }
+
+    private OpResult StartWithArgs(string args, long generation)
+    {
+      OpResult r = StartOnce(args, generation);
+      if (Aborted(generation)) return r;
       if (!r.Ok && r.Reused) {
         // launch reused a running profile that never reported ready: stop it and
         // try one fresh start instead of reporting the same failure forever
         Stop();
-        OpResult retry = StartOnce(args);
+        if (Aborted(generation)) return r;
+        OpResult retry = StartOnce(args, generation);
         retry.Seconds += r.Seconds;
         retry.Message = retry.Ok ? "ready after retry" : retry.Message;
         return retry;
@@ -167,13 +196,15 @@ namespace StrataManager
       return r;
     }
 
-    private OpResult StartOnce(string args)
+    private OpResult StartOnce(string args, long generation)
     {
       OpResult r = new OpResult();
+      if (Aborted(generation)) { r.Message = "cancelled"; return r; }
       Stopwatch sw = Stopwatch.StartNew();
       string so, se;
-      int code = RunCli(args, 240000, out so, out se);
+      int code = RunCliTracked(args, 240000, generation, out so, out se);
       r.Seconds = (int)sw.Elapsed.TotalSeconds;
+      if (Aborted(generation)) { r.Message = "cancelled"; return r; }
       bool ok, reused;
       string error;
       ParseLaunchResult(code, so, se, out ok, out reused, out error);
@@ -184,7 +215,8 @@ namespace StrataManager
         return r;
       }
       int readySeconds = Math.Max(10, Math.Min(600, cfg.StartReadyTimeoutSeconds));
-      ProbeResult p = WaitReady(readySeconds * 1000);
+      ProbeResult p = WaitReady(readySeconds * 1000, generation);
+      if (Aborted(generation)) { r.Message = "cancelled"; return r; }
       if (p == null) {
         r.Ok = false;
         r.Message = "engine did not become ready in " + readySeconds + "s" +
@@ -240,6 +272,10 @@ namespace StrataManager
 
     // "V100" / "1080 Ti" / "GPU-<uuid>" -> the card's number as nvidia-smi lists it now.
     // Plain numbers pass through; an unknown name is left as is so strata reports it.
+    // "1080 Ti+V100" (a layer split: one card per name, joined by '+') or a single
+    // "V100" / "1080 Ti" / "GPU-<uuid>" -> comma-separated numbers as nvidia-smi
+    // lists them now ("0,1"). Plain numbers pass through; an unknown name is left
+    // as is so strata reports it.
     private string ResolveGpu(string val)
     {
       if (string.IsNullOrEmpty(val)) return val;
@@ -249,8 +285,24 @@ namespace StrataManager
       string so, se;
       if (RunCliNamed("nvidia-smi", "--query-gpu=index,name,uuid --format=csv,noheader", 8000, null, null, out so, out se) != 0)
         return want;
+      string[] parts = want.Split('+');
+      List<string> idxs = new List<string>();
+      foreach (string part in parts) {
+        string one = part.Trim();
+        if (one.Length == 0) return want;
+        int num;
+        if (int.TryParse(one, out num)) { idxs.Add(one); continue; }
+        string found = FindGpuIndex(one, so);
+        if (found == null) return want;
+        idxs.Add(found);
+      }
+      return string.Join(",", idxs.ToArray());
+    }
+
+    private static string FindGpuIndex(string want, string nvidiaCsv)
+    {
       string norm = want.Replace(" ", "").Replace("-", "");
-      foreach (string raw in so.Split(new char[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries)) {
+      foreach (string raw in nvidiaCsv.Split(new char[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries)) {
         string line = raw.Trim();
         string[] parts = line.Split(new char[] { ',' }, 3);
         if (parts.Length < 3) continue;
@@ -260,7 +312,7 @@ namespace StrataManager
             name.Replace(" ", "").Replace("-", "").IndexOf(norm, StringComparison.OrdinalIgnoreCase) >= 0)
           return idx;
       }
-      return want;
+      return null;
     }
 
     // the manager owns port/access/key handling, so card flags for those are dropped
@@ -351,8 +403,14 @@ namespace StrataManager
 
     public ProbeResult WaitReady(int timeoutMs)
     {
+      return WaitReady(timeoutMs, -1);
+    }
+
+    private ProbeResult WaitReady(int timeoutMs, long generation)
+    {
       int start = Environment.TickCount; // wrap-safe elapsed arithmetic
       while (unchecked(Environment.TickCount - start) < timeoutMs) {
+        if (generation >= 0 && Aborted(generation)) return null;
         ProbeResult p = Probe(cfg.EnginePort);
         if (p != null && p.Loaded) return p;
         Thread.Sleep(600);
@@ -416,6 +474,50 @@ namespace StrataManager
         lock (so) stdout = so.ToString();
         lock (se) stderr = se.ToString();
         return p.HasExited ? p.ExitCode : -1;
+      } catch (Exception e) {
+        stderr = e.Message;
+        return -1;
+      }
+    }
+
+    // `strata launch` for a model load: unlike the short CLI probes it is tracked so
+    // StopEngine can kill it immediately and WaitReady is not held for a killed start.
+    private int RunCliTracked(string args, int timeoutMs, long generation, out string stdout, out string stderr)
+    {
+      string key = ApiKey;
+      stdout = "";
+      stderr = "";
+      try {
+        if (Aborted(generation)) { stderr = "cancelled"; return -1; }
+        ProcessStartInfo psi = new ProcessStartInfo(cfg.StrataCmd, args);
+        psi.WorkingDirectory = cfg.WorkDir;
+        psi.UseShellExecute = false;
+        psi.CreateNoWindow = true;
+        psi.RedirectStandardOutput = true;
+        psi.RedirectStandardError = true;
+        if (key != null) psi.EnvironmentVariables["STRATA_SERVER_KEY"] = key;
+        Process p = Process.Start(psi);
+        bool tracked = false;
+        lock (procGate) {
+          if (generation == startGeneration) { launchProcess = p; tracked = true; }
+        }
+        if (!tracked) { KillTree(p); stderr = "cancelled"; return -1; }
+        try {
+          StringBuilder so = new StringBuilder();
+          StringBuilder se = new StringBuilder();
+          p.OutputDataReceived += delegate(object s, DataReceivedEventArgs e) { if (e.Data != null) lock (so) so.AppendLine(e.Data); };
+          p.ErrorDataReceived += delegate(object s, DataReceivedEventArgs e) { if (e.Data != null) lock (se) se.AppendLine(e.Data); };
+          p.BeginOutputReadLine();
+          p.BeginErrorReadLine();
+          if (!p.WaitForExit(timeoutMs)) { KillTree(p); return -1; }
+          p.WaitForExit();
+          lock (so) stdout = so.ToString();
+          lock (se) stderr = se.ToString();
+          if (Aborted(generation)) return -1;
+          return p.HasExited ? p.ExitCode : -1;
+        } finally {
+          lock (procGate) { if (object.ReferenceEquals(launchProcess, p)) launchProcess = null; }
+        }
       } catch (Exception e) {
         stderr = e.Message;
         return -1;

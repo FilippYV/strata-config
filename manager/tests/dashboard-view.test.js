@@ -34,6 +34,7 @@ test('stopped engine: neutral state, no raw log line in the strip', () => {
   assert.equal(view.mode(s), 'STOPPED');
   const strip = view.swapView(s);
   assert.equal(strip.kind, 'stopped');
+  assert.equal(strip.progress, 0);
   assert.equal(strip.text, 'Движок остановлен');
   assert.ok(!strip.text.includes('switch did not finish'), 'strip must not reuse log text');
   assert.equal(view.hero(s).model, 'engine stopped');
@@ -45,6 +46,7 @@ test('loaded engine: RUNNING and no swap animation', () => {
   const strip = view.swapView(s);
   assert.equal(strip.kind, 'running');
   assert.equal(strip.anim, false);
+  assert.equal(strip.progress, 100);
   assert.match(strip.text, /qwen4-ud-q8-512k/);
   assert.equal(view.hero(s).label, 'Сейчас запущено');
   assert.equal(view.hero(s).ctx, '512K');
@@ -56,7 +58,10 @@ test('loading model: LOADING with elapsed seconds', () => {
   const strip = view.swapView(s);
   assert.equal(strip.kind, 'loading');
   assert.equal(strip.anim, true);
+  assert.equal(strip.progress, 35);
   assert.equal(strip.text, 'Загрузка qwen4-ud-q8-512k · 42 с');
+  assert.equal(view.swapView(state({ phase: 'loading', phase_preset: 'a', phase_seconds: 600 })).progress, 95,
+    'loading fill approaches 95% and completes only when loaded');
   assert.equal(view.hero(s).model, 'загрузка qwen4-ud-q8-512k · 42 с');
   assert.equal(view.modelState('qwen4-ud-q8-512k', s), 'load');
   assert.equal(view.modelState('1080ti-gyro-s-k8v4-256k', s), 'idle');
@@ -72,6 +77,7 @@ test('unloading model: UNLOADING with its own preset and elapsed seconds', () =>
   const strip = view.swapView(s);
   assert.equal(strip.kind, 'unloading');
   assert.equal(strip.anim, true);
+  assert.equal(strip.progress, 35);
   assert.equal(strip.text, 'Выгрузка qwen4-ud-q8-512k · 7 с');
   const hero = view.hero(s);
   assert.equal(hero.label, 'Сейчас выгружается');
@@ -216,10 +222,61 @@ test('dashboard remembers the remote key per browser origin and saves on Enter',
   assert.doesNotMatch(html, /bar\.querySelector\("span"\)/);
 });
 
+test('gpuSummary keeps one card flat and aggregates two cards with per-card rows', () => {
+  const one = view.gpuSummary([
+    { index: 0, name: 'NVIDIA GeForce GTX 1080 Ti', mem_used: 1024, mem_total: 4096, util: 40, temp: 55, power: 120, power_limit: 250, pcie_gen: 3, pcie_width: 16, pcie_rx_mb: 50 }
+  ]);
+  assert.equal(one.count, 1);
+  assert.equal(one.multiple, false);
+  assert.equal(one.used, 1024);
+  assert.equal(one.total, 4096);
+  assert.equal(one.util, 40);
+  assert.equal(one.temp, 55);
+  assert.equal(one.power, 120);
+  assert.equal(one.powerLimit, 250);
+  assert.equal(one.pcieLabel, 'Gen3x16');
+
+  const two = view.gpuSummary([
+    { index: 0, name: 'GTX 1080 Ti', mem_used: 1024, mem_total: 4096, util: 20, temp: 55, power: 100, power_limit: 250, pcie_gen: 3, pcie_width: 16, pcie_rx_mb: 40 },
+    { index: 1, name: 'Tesla V100', mem_used: 4096, mem_total: 8192, util: 60, temp: 70, power: 200, power_limit: 300, pcie_gen: 3, pcie_width: 16, pcie_rx_mb: 60 }
+  ]);
+  assert.equal(two.count, 2);
+  assert.equal(two.multiple, true);
+  assert.equal(two.used, 5120);
+  assert.equal(two.total, 12288);
+  assert.equal(two.free, 7168);
+  assert.equal(two.util, 40, 'GPU load is the mean across cards');
+  assert.equal(two.temp, 70, 'temperature is the hottest card');
+  assert.equal(two.power, 300, 'power is summed across cards');
+  assert.equal(two.powerLimit, 550);
+  assert.equal(two.pcieRx, 100);
+  assert.equal(two.pcieLabel, 'Gen3x16 x2'.replace('x2', '\u00d72'));
+  assert.equal(two.per.length, 2);
+  assert.equal(two.per[0].used, 1024);
+  assert.equal(two.per[1].util, 60);
+  assert.equal(view.gpuSummary(null).count, 0);
+  assert.equal(view.gpuSummary([]).multiple, false);
+});
+
 test('dashboard.html uses the shared view-model instead of pasting the log line', () => {
   const html = fs.readFileSync(path.join(__dirname, '..', 'dashboard.html'), 'utf8');
   assert.match(html, /<script src="\/dashboard-view\.js"><\/script>/);
   assert.match(html, /DashboardView\.swapView\(s\)/);
   assert.doesNotMatch(html, /Свап не идёт/);
   assert.doesNotMatch(html, /swap\.textContent = "Загрузка "/, 'strip must come from the view-model');
+  assert.match(html, /id="hCpuTemp"/);
+  assert.match(html, /id="hCpuPower"/);
+  assert.match(html, /id="mCtx"/);
+  assert.match(html, /id="mCpu"/);
+  assert.match(html, /id="mGpuBar"/);
+  assert.doesNotMatch(html, /id="mRam"/);
+  assert.doesNotMatch(html, /id="mVram"/);
+  assert.match(html, /id="hVramFree"/);
+  assert.match(html, /\.mon-hw\{grid-template-columns:repeat\(6,1fr\)\}/);
+  assert.match(html, /id="heroFill"/);
+  assert.match(html, /swapView\.progress/);
+  assert.doesNotMatch(html, /class="hero-strip"/);
+  assert.doesNotMatch(html, /id="swapBar"/);
+  assert.doesNotMatch(html, /id="swapText"/);
+  assert.doesNotMatch(html, /<div class="swap">/);
 });

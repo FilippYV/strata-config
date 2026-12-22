@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.Drawing;
 using System.Globalization;
 using System.Diagnostics;
+using System.IO;
 using System.Windows.Forms;
 
 namespace StrataManager
@@ -39,10 +40,16 @@ namespace StrataManager
     private readonly CheckBox chkIdle = new CheckBox();
     private readonly NumericUpDown numIdle = new NumericUpDown();
     private readonly Timer ticker = new Timer();
+    private readonly NotifyIcon tray = new NotifyIcon();
+    private readonly ContextMenuStrip trayMenu = new ContextMenuStrip();
+    private bool startHidden;
+    private bool exiting;
+    private bool trayTipShown;
 
-    public MainForm(Manager m)
+    public MainForm(Manager m, bool startMinimized = false)
     {
       mgr = m;
+      startHidden = startMinimized;
         Text = "Strata Model Manager";
       BackColor = Bg;
       ForeColor = Fg;
@@ -74,8 +81,12 @@ namespace StrataManager
       TabPage tabLaunch = new TabPage("Launch");
       tabLaunch.BackColor = Bg;
       tabLaunch.Controls.Add(new LaunchEditorPanel(mgr));
+      TabPage tabChat = new TabPage("Chat");
+      tabChat.BackColor = Bg;
+      tabChat.Controls.Add(new ChatPanel(mgr));
       tabs.TabPages.Add(tabModels);
       tabs.TabPages.Add(tabLaunch);
+      tabs.TabPages.Add(tabChat);
       Controls.Add(tabs);
 
       pnlStatus = MakePanel("pnlStatus");
@@ -112,6 +123,35 @@ namespace StrataManager
       BuildControls();
       BuildGroups();
 
+      // tray icon: minimize / close hide the window here; the model keeps serving
+      Icon appIcon = null;
+      try {
+        string ico = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "strata.ico");
+        if (File.Exists(ico)) appIcon = new Icon(ico);
+      } catch { }
+      tray.Icon = appIcon != null ? appIcon : SystemIcons.Application;
+      tray.Text = "Strata Manager";
+      trayMenu.Items.Add("Открыть", null, delegate(object s, EventArgs e) { RestoreFromTray(); });
+      trayMenu.Items.Add("Dashboard", null, delegate(object s, EventArgs e) {
+        try { Process.Start(mgr.Cfg.DashboardUrl); } catch (Exception ex) { mgr.LogLine("dashboard: " + ex.Message); }
+      });
+      trayMenu.Items.Add("Чат", null, delegate(object s, EventArgs e) {
+        RestoreFromTray();
+        tabs.SelectedTab = tabChat;
+      });
+      trayMenu.Items.Add(new ToolStripSeparator());
+      trayMenu.Items.Add("Выход", null, delegate(object s, EventArgs e) { exiting = true; Close(); });
+      tray.ContextMenuStrip = trayMenu;
+      tray.DoubleClick += delegate(object s, EventArgs e) { RestoreFromTray(); };
+      tray.Visible = true;
+      Resize += delegate(object s, EventArgs e) {
+        if (WindowState == FormWindowState.Minimized) HideToTray();
+      };
+      FormClosing += delegate(object s, FormClosingEventArgs e) {
+        if (!exiting && e.CloseReason == CloseReason.UserClosing) { e.Cancel = true; HideToTray(); }
+      };
+      FormClosed += delegate(object s, FormClosedEventArgs e) { tray.Visible = false; tray.Dispose(); };
+
       ticker.Interval = 900;
       ticker.Tick += delegate(object s, EventArgs e) {
         mgr.RequestModelRefresh();
@@ -120,18 +160,62 @@ namespace StrataManager
         pnlHw.Invalidate();
         pnlLog.Invalidate();
         HighlightModels();
+        UpdateTrayText();
       };
       ticker.Start();
 
       KeyDown += delegate(object s, KeyEventArgs e) {
+        // the chat tab takes plain letters (S/R/C) and Enter as text, not as hotkeys
+        if (tabs.SelectedTab == tabChat) return;
         if (e.KeyCode == Keys.Enter) { mgr.RequestModel(mgr.SelectedId); e.Handled = true; }
         else if (e.KeyCode == Keys.S) { mgr.StopEngine(); e.Handled = true; }
         else if (e.KeyCode == Keys.R) { mgr.RestartEngine(); e.Handled = true; }
         // C: drop a queued/loading swap without killing the engine (the CLI call
         // itself cannot be interrupted, but its result is discarded)
         else if (e.KeyCode == Keys.C) { mgr.CancelRequest(); e.Handled = true; }
-        else if (e.KeyCode == Keys.Escape) Close();
+        else if (e.KeyCode == Keys.Escape) HideToTray();
       };
+    }
+
+    // --tray: create the handle but keep the window hidden from the first show
+    protected override void SetVisibleCore(bool value)
+    {
+      if (startHidden && !IsHandleCreated) {
+        CreateHandle();
+        startHidden = false;
+        value = false;
+      }
+      base.SetVisibleCore(value);
+    }
+
+    private void HideToTray()
+    {
+      if (!Visible && !ShowInTaskbar) return;
+      Hide();
+      WindowState = FormWindowState.Normal;
+      if (!trayTipShown) {
+        trayTipShown = true;
+        try { tray.ShowBalloonTip(1500, "Strata Manager", "Свёрнут в трей. Двойной клик — открыть.", ToolTipIcon.Info); } catch { }
+      }
+    }
+
+    private void RestoreFromTray()
+    {
+      Show();
+      WindowState = FormWindowState.Normal;
+      Activate();
+      BringToFront();
+    }
+
+    private void UpdateTrayText()
+    {
+      string phase = mgr.Phase;
+      string preset = mgr.LoadedPreset;
+      string t = (phase == "loading" || phase == "unloading") ? phase + " " + mgr.PhasePreset
+        : preset != null ? "loaded: " + preset : "stopped";
+      t = "Strata Manager — " + t;
+      if (t.Length > 63) t = t.Substring(0, 63);
+      if (tray.Text != t) tray.Text = t;
     }
 
     private static Panel MakePanel(string name)

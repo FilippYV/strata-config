@@ -32,6 +32,7 @@ namespace StrataManager
           string dir = AppDir();
           Config c = Loader.LoadConfig(Path.Combine(dir, "router.json"));
           bool headless = false;
+          bool startTray = false;
           string[] argv = Environment.GetCommandLineArgs();
           // --self-check: validate the config and the generated launch lines without
           // touching ports or spawning the strata CLI
@@ -39,6 +40,7 @@ namespace StrataManager
           for (int i = 1; i < argv.Length; i++) {
             int n;
             if (argv[i] == "--no-ui") headless = true;
+            else if (argv[i] == "--tray" || argv[i] == "--minimized") startTray = true;
             else if (argv[i] == "--port" && i + 1 < argv.Length && int.TryParse(argv[i + 1], out n)) c.PublicPort = n;
             else if (argv[i] == "--engine-port" && i + 1 < argv.Length && int.TryParse(argv[i + 1], out n)) c.EnginePort = n;
           }
@@ -53,7 +55,7 @@ namespace StrataManager
           }
           Application.EnableVisualStyles();
           Application.SetCompatibleTextRenderingDefault(false);
-          try { Application.Run(new MainForm(m)); }
+          try { Application.Run(new MainForm(m, startTray)); }
           finally { m.Shutdown(); }
           return 0;
         }

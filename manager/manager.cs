@@ -16,6 +16,7 @@ namespace StrataManager
     public Engine Eng;
     public List<Group> Groups = new List<Group>();
     public List<Spec> Specs = new List<Spec>();
+    public ChatStore Chat;
 
     private Dictionary<string, Spec> byId = new Dictionary<string, Spec>();
     private Dictionary<string, Spec> byPreset = new Dictionary<string, Spec>();
@@ -38,6 +39,8 @@ namespace StrataManager
     private int phaseStarted;
     // a stop accepted by the API but still queued behind the worker transition
     private bool stopPending;
+    // model named by the unloading strip while a loading transition is aborted
+    private string stopPreset = "";
     private string loadedDone;
     private string loadedCanonical;
     private int loadedCtx;
@@ -104,6 +107,7 @@ namespace StrataManager
       if (Groups.Count > 0 && byId.ContainsKey(Groups[0].Default)) selectedId = Groups[0].Default;
       else if (Specs.Count > 0) selectedId = Specs[0].Id;
       ImportLaunchDefaults();
+      Chat = new ChatStore(this);
       managerBytes = Process.GetCurrentProcess().WorkingSet64;
     }
 
@@ -418,7 +422,9 @@ namespace StrataManager
     // user already cleared
     private bool Cancelled(string preset)
     {
-      lock (gate) return stopping || (active == preset && loadedDone == null && wanted == null);
+      // stopPending covers a Stop that arrived while the worker already holds
+      // swapGate and is about to call Eng.Start: the load must not start after it
+      lock (gate) return stopping || stopPending || (active == preset && loadedDone == null && wanted == null);
     }
 
     private void WorkerLoop()
@@ -470,9 +476,11 @@ namespace StrataManager
             continue;
           }
           bool force;
+          long startGen;
           lock (gate) {
             if (Cancelled(target)) { active = null; EndPhaseLocked(); Monitor.PulseAll(gate); continue; }
             force = forceStop; forceStop = false;
+            startGen = Eng.StartGeneration();
           }
           ProbeResult p = ProbeNow();
           if (!force && IsLoaded(p, spec)) {
@@ -505,7 +513,7 @@ namespace StrataManager
           }
           // a fresh engine is cold: the first request after this start warms it up
           ClearWarm();
-          OpResult r = Eng.Start(spec);
+          OpResult r = Eng.Start(spec, startGen);
           LogLine("switch " + target + " -> " + (r.Ok ? "ready" : "fail") + " " + r.Seconds + "s" +
             (r.Ok ? "" : " :: " + r.Message));
           lock (gate) {
@@ -604,14 +612,18 @@ namespace StrataManager
     // after any in-flight worker/custom transition instead of racing it
     public void StopEngine()
     {
-      // report the stop from the moment the API accepted it: StopEngineLocked may
-      // wait behind a 90 s load before it can even call the CLI. A second Stop
-      // while one is queued/running must not queue another CLI stop.
+      // report the stop from the moment the API accepted it. When a model is still
+      // loading, abort the launch now: waiting on swapGate made Stop sit out the
+      // whole 1-4 minute load before it could even start unloading.
+      bool loading;
       lock (gate) {
         if (stopPending) return;
         stopPending = true;
+        loading = phase == "loading" || active != null;
+        stopPreset = loadedDone ?? active ?? phasePreset ?? wanted ?? "";
         Monitor.PulseAll(gate);
       }
+      if (loading) Eng.AbortStart();
       ThreadPool.QueueUserWorkItem(delegate(object o) {
         try { lock (swapGate) { StopEngineLocked(); } } catch { }
       });
@@ -625,7 +637,7 @@ namespace StrataManager
       lock (gate) {
         // capture the model before the CLI clears the engine: the unloading strip
         // must keep naming what is being stopped, not show an empty "stopping …"
-        unloadPreset = loadedDone ?? active ?? wanted ?? "";
+        unloadPreset = loadedDone ?? active ?? wanted ?? stopPreset ?? "";
         BeginPhaseLocked("unloading", unloadPreset);
         stopPending = true;
         Monitor.PulseAll(gate);
@@ -643,6 +655,7 @@ namespace StrataManager
         forceStop = false;
         EndPhaseLocked();
         stopPending = false;
+        stopPreset = "";
         errLine = r.Ok ? "" : "stop: " + r.Message;
         Monitor.PulseAll(gate);
       }
@@ -1211,13 +1224,16 @@ namespace StrataManager
         // serialize with the worker swap loop and idle eviction: no parallel
         // stop/start of the engine
         lock (swapGate) {
+          long startGen;
           lock (gate) {
             if (stopping) return;
             // a newer request owns the queue: leave active/phase alone so the
             // worker can serve that request instead
             if (wanted != spec.Preset || requestSeq != seq) return;
+            if (Cancelled(spec.Preset)) { active = null; EndPhaseLocked(); Monitor.PulseAll(gate); return; }
             active = spec.Preset;
             BeginPhaseLocked("loading", spec.Preset);
+            startGen = Eng.StartGeneration();
           }
           ProbeResult p = ProbeNow();
           // any live engine (including a running but unloaded one) must be stopped
@@ -1228,12 +1244,12 @@ namespace StrataManager
           }
           if (Cancelled(spec.Preset)) {
             LogLine("custom launch " + spec.Preset + " cancelled before start");
-            lock (gate) { active = null; EndPhaseLocked(); Monitor.PulseAll(gate); }
+            lock (gate) { active = null; wanted = null; EndPhaseLocked(); Monitor.PulseAll(gate); }
             return;
           }
           // a fresh engine is cold: the first request after this start warms it up
           ClearWarm();
-          OpResult r = Eng.Start(spec);
+          OpResult r = Eng.Start(spec, startGen);
           LogLine("custom launch " + spec.Preset + " -> " + (r.Ok ? "ready" : "fail") + " " + r.Seconds + "s" +
             (r.Ok ? "" : " :: " + r.Message));
           lock (gate) { errLine = r.Ok ? "" : r.Message; }

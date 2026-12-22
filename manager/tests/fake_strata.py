@@ -47,7 +47,9 @@ def launch(argv):
                 port = int(argv[i + 1])
             except ValueError:
                 pass
-    time.sleep(2.0)  # keep the loading phase observable for the test
+    delay_ms = int(os.environ.get("FAKE_STRATA_LAUNCH_DELAY_MS", "2000"))
+    if delay_ms > 0:
+        time.sleep(delay_ms / 1000.0)
     stop()
     proc = subprocess.Popen(
         [sys.executable, str(HERE / "fake_engine.py"), str(port)],

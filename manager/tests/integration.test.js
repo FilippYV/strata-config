@@ -181,3 +181,86 @@ test('manager loads and unloads a fake model without the status tick aborting it
     try { fs.rmSync(dir, { recursive: true, force: true }); } catch (e) { /* best effort */ }
   }
 });
+
+test('stop during loading aborts the load immediately', { timeout: 45000 }, async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'strata-manager-abort-'));
+  let mgr = null;
+  try {
+    fs.copyFileSync(MANAGER_EXE, path.join(dir, 'manager.exe'));
+    fs.copyFileSync(path.join(__dirname, 'fake_strata.py'), path.join(dir, 'fake_strata.py'));
+    fs.copyFileSync(path.join(__dirname, 'fake_engine.py'), path.join(dir, 'fake_engine.py'));
+    fs.copyFileSync(path.join(ROOT, 'harness.html'), path.join(dir, 'harness.html'));
+    fs.copyFileSync(path.join(ROOT, 'harness-view.js'), path.join(dir, 'harness-view.js'));
+    fs.writeFileSync(path.join(dir, 'fake_strata.cmd'),
+      '@echo off\r\npython "%~dp0fake_strata.py" %*\r\n', 'utf8');
+
+    const publicPort = await freePort();
+    const enginePort = await freePort();
+    const router = {
+      public_port: publicPort,
+      engine_port: enginePort,
+      engine_access: 'local',
+      strata_cmd: path.join(dir, 'fake_strata.cmd'),
+      api_key_file: '',
+      work_dir: dir,
+      swap_timeout_s: 25,
+      status_poll_ms: 500,
+      metrics_poll_ms: 500,
+      gpu_poll_ms: 5000,
+      idle_enabled: false,
+      groups_file: path.join(dir, 'groups.json'),
+      log: path.join(dir, 'swaps.log'),
+      models: [{
+        id: 'fake', preset: 'fake', canonical: 'fake-model', name: 'fake',
+        context: 1024, image: false, launch: ['--preset', 'fake']
+      }]
+    };
+    fs.writeFileSync(path.join(dir, 'router.json'), JSON.stringify(router), 'utf8');
+    fs.writeFileSync(path.join(dir, 'groups.json'),
+      JSON.stringify({ groups: [{ name: 'All', default: 'fake', items: ['fake'] }] }), 'utf8');
+
+    mgr = spawn(path.join(dir, 'manager.exe'),
+      ['--no-ui', '--instance', 'abort-' + path.basename(dir),
+       '--port', String(publicPort), '--engine-port', String(enginePort)],
+      {
+        cwd: dir,
+        stdio: 'ignore',
+        windowsHide: true,
+        env: Object.assign({}, process.env, {
+          FAKE_STRATA_CALLS: path.join(dir, 'calls.jsonl'),
+          FAKE_STRATA_LAUNCH_DELAY_MS: '8000'
+        })
+      });
+
+    const base = 'http://127.0.0.1:' + publicPort;
+    await waitState(base, (s) => s.ok === true, 15000, 'manager start');
+
+    await fetchJson(base + '/manager/start?model=fake');
+    const loading = await waitState(base, (s) => s.phase === 'loading', 5000, 'loading phase');
+    assert.equal(loading.phase_preset, 'fake');
+
+    const t0 = Date.now();
+    await fetchJson(base + '/manager/stop');
+    const soon = await waitState(base,
+      (s) => s.phase === 'unloading' || (s.phase === '' && s.loaded_preset === '' && !s.stop_pending),
+      2500, 'load aborted into unload');
+    const elapsed = Date.now() - t0;
+    assert.ok(elapsed < 2500, 'stop must abort an 8s load immediately, took ' + elapsed + 'ms; state ' + JSON.stringify(soon));
+    if (soon.phase === 'unloading') assert.equal(soon.phase_preset, 'fake', 'unloading must keep the aborted model name');
+
+    const stopped = await waitState(base,
+      (s) => s.phase === '' && s.loaded_preset === '' && !s.stop_pending && !s.swap_running,
+      15000, 'stopped after abort');
+    assert.equal(stopped.loaded_preset, '');
+    const log = stopped.log.join('\n');
+    assert.match(log, /cancelled (after|before) start/);
+    assert.doesNotMatch(log, /loaded fake/, 'an aborted load must never report loaded');
+  } finally {
+    await killTree(mgr && mgr.pid);
+    try {
+      const pidFile = path.join(dir, 'fake_engine.pid');
+      if (fs.existsSync(pidFile)) await killTree(fs.readFileSync(pidFile, 'utf8').trim());
+    } catch (e) { /* already gone */ }
+    try { fs.rmSync(dir, { recursive: true, force: true }); } catch (e) { /* best effort */ }
+  }
+});

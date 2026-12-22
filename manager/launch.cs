@@ -275,10 +275,11 @@ namespace StrataManager
         if (s.Comment.Length > 0) {
           foreach (string c in s.Comment.Replace("\r\n", "\n").Split('\n')) nb.Append("rem ").Append(c).Append(nl);
         }
-        nb.Append("rem Set --gpu-roles only when you have two cards: check `nvidia-smi -L` first.").Append(nl);
-        nb.Append("set STRATA=C:\\strata\\terminal\\current\\bin\\strata.cmd").Append(nl);
-        nb.Append("set /p STRATA_SERVER_KEY=<C:\\strata\\api-key.txt").Append(nl);
-        nb.Append("rem add a P100 clock lock here only if you have a P100").Append(nl);
+        nb.Append("rem GPU 1 (RTX 3080 Ti) = Main, GPU 0 (Tesla P100) = Helper.").Append(nl);
+        nb.Append("set STRATA=G:\\strata\\terminal\\current\\bin\\strata.cmd").Append(nl);
+        nb.Append("set STRATA_GGUF_PY=G:\\strata\\third_party\\llama.cpp-3cf03257f219afbe7334045ff7c6a06ac68c627d\\gguf-py").Append(nl);
+        nb.Append("set /p STRATA_SERVER_KEY=<G:\\strata\\api-key.txt").Append(nl);
+        nb.Append("nvidia-smi -i 0 -ac 715,1328 >nul 2>&1").Append(nl);
         nb.Append(line).Append(nl);
         text = nb.ToString();
       } else {

@@ -60,6 +60,17 @@
     return "STOPPED";
   }
 
+  // green fill grows with elapsed time while a model loads/unloads; no exact ETA is
+  // reported, so it approaches 95% over ~2 min load / ~20 s unload and completes at 100%
+  function progressOf(s, phase) {
+    var secs = secondsOf(s);
+    if (phase === "loading") return Math.min(95, Math.max(4, 100 * secs / 120));
+    if (phase === "unloading") return Math.min(95, Math.max(4, 100 * secs / 20));
+    if (stopPending(s)) return 100;
+    if (isRunning(s)) return 100;
+    return 0;
+  }
+
   function swapView(s) {
     s = s || {};
     var phase = phaseOf(s);
@@ -69,6 +80,7 @@
         kind: "loading",
         dot: "warn",
         anim: true,
+        progress: progressOf(s, phase),
         text: "Загрузка " + (preset || "…") + duration(secondsOf(s)) +
           (stopPending(s) ? " · затем выгрузка" : "")
       };
@@ -78,16 +90,17 @@
         kind: "unloading",
         dot: "warn",
         anim: true,
+        progress: progressOf(s, phase),
         text: "Выгрузка " + (preset || "модели") + duration(secondsOf(s))
       };
     }
     if (stopPending(s)) {
-      return { kind: "stopping", dot: "warn", anim: true, text: "Остановка запрошена · ожидание" };
+      return { kind: "stopping", dot: "warn", anim: true, progress: progressOf(s, phase), text: "Остановка запрошена · ожидание" };
     }
     if (isRunning(s)) {
-      return { kind: "running", dot: "ok", anim: false, text: "Модель загружена · " + s.loaded_preset };
+      return { kind: "running", dot: "ok", anim: false, progress: 100, text: "Модель загружена · " + s.loaded_preset };
     }
-    return { kind: "stopped", dot: "err", anim: false, text: "Движок остановлен" };
+    return { kind: "stopped", dot: "err", anim: false, progress: 0, text: "Движок остановлен" };
   }
 
   function hero(s) {
@@ -242,6 +255,68 @@
     return String(n);
   }
 
+  // ---- GPU rows: one card stays as before, two or more get totals + per-card ----
+  // Input is the engine's hardware.gpus / manager state gpus (mem_used/mem_total in
+  // bytes, util %, temp C, power W, pcie_rx_mb MB/s). Returns aggregate values and
+  // per-card rows; `multiple` is true only when two or more cards report.
+  function gpuSummary(gpus) {
+    var list = (Array.isArray(gpus) ? gpus : []).filter(function (g) { return !!g; });
+    var num = function (v) { var n = Number(v); return isFinite(n) ? n : 0; };
+    var per = [];
+    var used = 0, total = 0, utilSum = 0, utilN = 0, temp = null;
+    var power = 0, powerN = 0, powerLimit = 0, limitN = 0, pcieRx = 0, rxN = 0;
+    for (var i = 0; i < list.length; i++) {
+      var g = list[i];
+      var u = num(g.mem_used), t = num(g.mem_total);
+      var ut = num(g.util);
+      var hasTemp = g.temp != null && isFinite(Number(g.temp));
+      var tm = hasTemp ? Number(g.temp) : null;
+      var pw = g.power != null && isFinite(Number(g.power)) ? Number(g.power) : null;
+      var pl = g.power_limit != null && isFinite(Number(g.power_limit)) ? Number(g.power_limit) : null;
+      var rx = g.pcie_rx_mb != null && isFinite(Number(g.pcie_rx_mb)) ? Number(g.pcie_rx_mb) : null;
+      var gen = num(g.pcie_gen) || num(g.pcie_gen_max);
+      var width = num(g.pcie_width);
+      var pcie = gen && width ? ("Gen" + gen + "x" + width) : "";
+      per.push({
+        index: g.index != null ? g.index : i,
+        name: String(g.name || ("GPU " + (i + 1))),
+        used: u, total: t, free: Math.max(0, t - u),
+        util: ut, temp: tm, power: pw, powerLimit: pl,
+        pcieRx: rx, pcie: pcie
+      });
+      used += u; total += t;
+      utilSum += ut; utilN++;
+      if (tm != null && (temp == null || tm > temp)) temp = tm;
+      if (pw != null) { power += pw; powerN++; }
+      if (pl != null) { powerLimit += pl; limitN++; }
+      if (rx != null) { pcieRx += rx; rxN++; }
+    }
+    var pcieLabel = "";
+    if (per.length) {
+      var same = per.every(function (p) { return p.pcie && p.pcie === per[0].pcie; });
+      if (same) pcieLabel = per.length > 1 ? (per[0].pcie + " ×" + per.length) : per[0].pcie;
+      else {
+        var labels = per.map(function (p) { return p.pcie; }).filter(Boolean);
+        pcieLabel = labels.join(" / ");
+      }
+    }
+    return {
+      count: per.length,
+      multiple: per.length > 1,
+      per: per,
+      used: used,
+      total: total,
+      free: Math.max(0, total - used),
+      vramPct: total > 0 ? Math.max(0, Math.min(100, used / total * 100)) : 0,
+      util: utilN ? utilSum / utilN : null,
+      temp: temp,
+      power: powerN ? power : null,
+      powerLimit: limitN ? powerLimit : null,
+      pcieRx: rxN ? pcieRx : null,
+      pcieLabel: pcieLabel
+    };
+  }
+
   return {
     phaseOf: phaseOf,
     presetOf: presetOf,
@@ -256,6 +331,7 @@
     modelBaseId: modelBaseId,
     modelGroupTitle: modelGroupTitle,
     groupModels: groupModels,
-    ctxLabel: ctxLabel
+    ctxLabel: ctxLabel,
+    gpuSummary: gpuSummary
   };
 });

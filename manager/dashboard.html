@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Strata Manager</title>
+<link rel="icon" href="data:,">
 <style>
   :root{
     --bg:#12121a; --card:#1b1b24; --card2:#222230; --border:#2a2a36;
@@ -27,9 +28,21 @@
   .keybar input{background:#1b1b24;border:1px solid var(--border);color:var(--fg);
                 border-radius:7px;padding:6px 9px;font-size:12px;width:300px}
   .grid{display:grid;gap:12px}
+  .gpu-detail .v{font-size:19px}
+  .gpu-detail .s{line-height:1.4;overflow-wrap:anywhere}
   .card{background:var(--card);border:1px solid var(--border);border-radius:12px;padding:14px}
-  .hero{display:grid;grid-template-columns:1fr auto;gap:16px;align-items:center;
+  .hero{position:relative;overflow:hidden;display:grid;grid-template-columns:1fr auto;gap:16px;align-items:center;
         background:linear-gradient(180deg,#1d2a22,#1b1b24 70%);border-color:#2e5b40}
+  .hero>*{position:relative;z-index:1}
+  .hero-fill{position:absolute;left:0;top:0;bottom:0;width:0;z-index:0;pointer-events:none;
+             overflow:hidden;transition:width 1s linear;
+             background:linear-gradient(90deg,rgba(46,204,113,.55),rgba(46,204,113,.28))}
+  .hero-fill.sweep::after{content:"";position:absolute;top:0;bottom:0;left:0;width:60%;
+             background:linear-gradient(90deg,transparent,rgba(255,255,255,.34),transparent);
+             animation:heroSweep 1.8s linear infinite}
+  .hero-fill.warn{background:linear-gradient(90deg,rgba(226,166,69,.5),rgba(226,166,69,.24))}
+  .hero-fill.err{background:linear-gradient(90deg,rgba(228,101,90,.45),rgba(228,101,90,.2))}
+  @keyframes heroSweep{from{transform:translateX(-120%)}to{transform:translateX(200%)}}
   .hero.stopped{background:linear-gradient(180deg,#241d1d,#1b1b24 70%);border-color:#5b2e2e}
   .hero.loading{background:linear-gradient(180deg,#2a2720,#1b1b24 70%);border-color:#5b4a2e}
   .hero .label{font-size:11px;letter-spacing:.12em;text-transform:uppercase;color:var(--muted)}
@@ -50,14 +63,15 @@
   .btn.small{padding:6px 11px;font-size:12px}
   .btn:disabled{opacity:.45;cursor:not-allowed}
   .metrics{grid-template-columns:repeat(6,1fr)}
-  .mon-hw{grid-template-columns:repeat(5,1fr)}
+  .mon-hw{grid-template-columns:repeat(6,1fr)}
   @media(max-width:1100px){.metrics{grid-template-columns:repeat(3,1fr)}.mon-hw{grid-template-columns:repeat(3,1fr)}}
   @media(max-width:680px){.metrics{grid-template-columns:repeat(2,1fr)}.mon-hw{grid-template-columns:repeat(2,1fr)}}
-  .metric{background:var(--card);border:1px solid var(--border);border-radius:12px;padding:12px}
+  .metric{display:flex;flex-direction:column;justify-content:center;background:var(--card);border:1px solid var(--border);border-radius:12px;padding:12px;text-align:center}
   .metric .k{font-size:11px;letter-spacing:.09em;text-transform:uppercase;color:var(--muted)}
   .metric .v{font-size:22px;font-weight:700;margin-top:4px}
   .metric .v small{font-size:12px;color:var(--muted);font-weight:400}
   .metric .s{font-size:11px;color:var(--muted);margin-top:2px}
+  #mGpuSub{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
   .bar{height:6px;border-radius:4px;background:#2c2c3c;margin-top:8px;overflow:hidden}
   .bar>i{display:block;height:100%;background:var(--accent);border-radius:4px;transition:width .4s}
   .bar.warn>i{background:var(--warn)}
@@ -98,13 +112,21 @@
          border-radius:9px;padding:9px 14px;font-size:12.5px;opacity:0;transition:.2s;pointer-events:none}
   .toast.show{opacity:1}
   /* monitor */
-  .mon2{grid-template-columns:1.15fr 1fr}
+  /* left edge of the Model card sits in the middle of the "CPU power" card above:
+     6 equal columns + 12px gap -> 75% + gap/4 - gap = 75% - 9px */
+  .mon2{grid-template-columns:calc(75% - 9px) 1fr}
   @media(max-width:900px){.mon2{grid-template-columns:1fr}}
-  .states{display:flex;gap:6px;flex-wrap:wrap;margin:6px 0 10px}
+  .state-card{display:flex;flex-direction:column}
+  .mon-head{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:10px}
+  .mon-head.model-head{margin-bottom:4px}
+  .mon-head.model-head #monModel{margin-left:auto;font-weight:700;font-size:13.5px;text-align:right;overflow-wrap:anywhere}
+  .sec .state-label{font-size:11px;letter-spacing:.09em;text-transform:uppercase;color:var(--muted);white-space:nowrap}
+  .sec .states{margin:0}
+  .states{display:flex;gap:6px;flex-wrap:wrap;align-items:center}
   .st{font-size:11px;padding:3px 9px;border-radius:999px;border:1px solid var(--border);color:var(--muted);background:#20202c}
   .st.on{color:#0d1a12;background:var(--accent);border-color:var(--accent);font-weight:700}
-  .st.on.read{background:var(--blue);border-color:var(--blue);color:#07131f}
-  .st.on.gen{background:var(--accent);border-color:var(--accent)}
+  .st.on.read{background:linear-gradient(90deg,var(--blue) var(--p,0%),#1e2a3a var(--p,0%));border-color:var(--blue);color:#eaf5ff}
+  .st.on.gen{background:linear-gradient(90deg,var(--accent) var(--p,0%),#1e3327 var(--p,0%));border-color:var(--accent);color:#eafff2}
   .st.on.q{background:var(--warn);border-color:var(--warn);color:#211a08}
   .st.on.err{background:var(--err);border-color:var(--err);color:#2a0c0a}
   .kv{display:flex;justify-content:space-between;gap:8px;font-size:12.5px;padding:3px 0;color:var(--muted)}
@@ -116,7 +138,30 @@
                    text-transform:uppercase;color:var(--muted);padding-bottom:2px;text-align:right;white-space:nowrap}
   .mon-stats__head>span:first-child{text-align:left}
   .mon-stats b{font-variant-numeric:tabular-nums}
-  .chart{width:100%;height:70px;display:block;margin-top:8px}
+  .speed-block{display:grid;grid-template-columns:1fr 1fr;gap:14px;flex:1;min-height:0;margin-top:2px}
+  .speed-col{display:flex;flex-direction:column;min-width:0}
+  @media(max-width:600px){.speed-block{grid-template-columns:1fr}}
+  .speed-top{display:flex;align-items:center;gap:8px;flex-wrap:wrap;min-height:0;margin-bottom:6px;padding:0 8px}
+  .speed-name{font-weight:700;font-size:12px;letter-spacing:.08em;text-transform:uppercase;flex:0 0 auto}
+  .speed-name.decode{color:var(--accent)}
+  .speed-name.prefill{color:var(--blue)}
+  .speed-main{display:flex;align-items:baseline;gap:4px;flex:0 0 auto}
+  .speed-main b{font-size:23px;font-weight:700;line-height:1.05;font-variant-numeric:tabular-nums}
+  .speed-unit{font-size:11px;color:var(--muted)}
+  .speed-stats{display:flex;flex-direction:row;align-items:baseline;gap:8px;font-size:10px;color:var(--muted);
+               margin-left:auto;white-space:nowrap}
+  .speed-stat{display:inline-flex;align-items:baseline;gap:4px}
+  .speed-stat i{font-style:normal}
+  .speed-stat b{color:var(--fg);font-weight:600;font-variant-numeric:tabular-nums}
+  .speed-plot{display:flex;gap:6px;align-items:stretch;margin-top:0;
+              border:1px solid var(--border);border-radius:8px;padding:4px 6px 4px 4px;background:#14141d}
+  .speed-axis{display:flex;flex-direction:column;justify-content:space-between;width:26px;text-align:right;
+              font-size:9.5px;line-height:1;color:var(--muted);margin-bottom:14px}
+  .plot-main{flex:1;min-width:0;display:flex;flex-direction:column}
+  .chart{width:100%;height:180px;display:block;margin-top:0;overflow:visible}
+  .chart .grid{stroke:rgba(255,255,255,.07);stroke-width:1;vector-effect:non-scaling-stroke;stroke-dasharray:3 4}
+  .chart .speed-line{stroke-width:1.8;stroke-linejoin:round;stroke-linecap:round;vector-effect:non-scaling-stroke}
+  .speed-time{display:flex;justify-content:space-between;gap:4px;font-size:9px;line-height:1;color:var(--muted);margin-top:2px;white-space:nowrap}
   .mon-hw .metric .v{font-size:19px}
   table{width:100%;border-collapse:collapse;font-size:12px}
   th{color:var(--muted);font-weight:600;text-align:left;padding:6px 8px;border-bottom:1px solid var(--border);white-space:nowrap}
@@ -141,21 +186,28 @@
   <div class="top">
     <div class="logo">Strata Manager</div>
     <span class="pill"><span class="dot" id="topDot"></span><span id="topState">…</span></span>
+    <span class="pill" id="swapQueue" title="Очередь запросов">queue 0</span>
     <span class="pill" id="portPill">:8080 → :8081</span>
     <span class="pill" id="idlePill">idle —</span>
     <span class="spacer"></span>
+    <span class="pill" id="engineVerPill">engine —</span>
     <div class="keybar" id="keybar">
       <span id="keyLabel">Нужен ключ для удалённого доступа:</span>
       <input id="keyInput" type="password" placeholder="sk-strata-…" autocomplete="off"
              onkeydown="if(event.key==='Enter'){event.preventDefault();saveKey();}">
       <button class="btn small primary" onclick="saveKey()">Сохранить</button>
     </div>
+    <a class="btn small ghost" href="/chat" style="text-decoration:none"
+       title="Чат с вкладками между компьютерами">Чат →</a>
+    <a class="btn small primary" href="/harness" style="text-decoration:none"
+       title="Выбрать модели галочками и скопировать JSON + инструкцию для OpenCode">Импортировать в Harness (OpenCode) →</a>
     <span class="pill" id="updated">—</span>
   </div>
 
   <div class="errline" id="errline"></div>
 
   <div class="card hero" id="hero">
+    <div class="hero-fill" id="heroFill"></div>
     <div>
       <div class="label" id="heroLabel">Сейчас запущено</div>
       <div class="model" id="heroModel">—</div>
@@ -174,59 +226,109 @@
       <button class="btn ghost" onclick="act('/manager/cancel','отмена запрошена')">Cancel swap</button>
       <button class="btn ghost" onclick="act('/manager/reload-config','конфиг перечитан')">Reload config</button>
     </div>
-  </div>
+</div>
 
   <div class="grid metrics" style="margin-top:12px">
-    <div class="metric"><div class="k">Decode</div><div class="v" style="color:var(--accent)" id="mDecode">—</div><div class="s">текущая генерация</div></div>
-    <div class="metric"><div class="k">Prefill</div><div class="v" style="color:var(--blue)" id="mPrefill">—</div><div class="s">чтение промпта</div></div>
-    <div class="metric"><div class="k">VRAM</div><div class="v" id="mVram">—</div><div class="bar"><i id="mVramBar" style="width:0%"></i></div><div class="s" id="mVramSub">—</div></div>
-    <div class="metric"><div class="k">RAM</div><div class="v" id="mRam">—</div><div class="bar warn"><i id="mRamBar" style="width:0%"></i></div><div class="s" id="mRamSub">—</div></div>
-    <div class="metric"><div class="k">GPU</div><div class="v" id="mGpu">—</div><div class="s" id="mGpuSub">—</div></div>
+    <div class="metric"><div class="k">Prefill</div><div class="v" style="color:var(--blue)" id="mPrefill">—</div><div class="s">текущее / последнее</div></div>
+    <div class="metric"><div class="k">Decode</div><div class="v" style="color:var(--accent)" id="mDecode">—</div><div class="s">текущая / последняя</div></div>
+    <div class="metric"><div class="k">Context fill</div><div class="v" id="mCtx">—</div><div class="bar"><i id="mCtxBar" style="width:0%"></i></div><div class="s" id="mCtxSub">—</div></div>
+    <div class="metric"><div class="k">CPU load</div><div class="v" id="mCpu">—</div><div class="bar"><i id="mCpuBar" style="width:0%"></i></div><div class="s" id="mCpuSub">—</div></div>
+    <div class="metric"><div class="k">GPU</div><div class="v" id="mGpu">—</div><div class="bar"><i id="mGpuBar" style="width:0%"></i></div><div class="s" id="mGpuSub">—</div></div>
     <div class="metric"><div class="k">Engine</div><div class="v" id="mEngine" style="font-size:18px">—</div><div class="s" id="mEngineSub">manager — MB</div></div>
   </div>
 
-  <div class="swap">
-    <span class="dot" id="swapDot"></span>
-    <span id="swapText">—</span>
-    <span class="bar" id="swapBar"><i style="width:100%"></i></span>
-    <span id="swapQueue">queue 0</span>
-  </div>
-
   <!-- ===== Monitor (copy of the #monitor tab) ===== -->
-  <div class="sec"><h2>Monitor</h2><span class="count">как вкладка #monitor движка</span><span style="flex:1"></span><button class="btn small ghost" onclick="clearMonitor()" title="Скрыть старые сэмплы графиков и статистику запросов; движок продолжит считать">Очистить</button></div>
+  <div class="sec">
+    <h2>Monitor</h2>
+    <span class="state-label">Model state</span>
+    <div class="states" id="states">
+      <span class="st" data-s="idle">Idle</span>
+      <span class="st" data-s="unloaded">Unloaded</span>
+      <span class="st" data-s="reading">Reading</span>
+      <span class="st" data-s="generating">Generating</span>
+      <span class="st" data-s="queued">Queued</span>
+      <span class="st" data-s="error">Error</span>
+    </div>
+    <span style="flex:1"></span>
+    <button class="btn small ghost" onclick="clearMonitor()" title="Скрыть старые сэмплы графиков и статистику запросов; движок продолжит считать">Очистить</button>
+  </div>
   <div class="grid mon2">
-    <div class="card">
-      <div class="k" style="font-size:11px;letter-spacing:.09em;text-transform:uppercase;color:var(--muted)">Model state</div>
-      <div class="states" id="states">
-        <span class="st" data-s="idle">Idle</span>
-        <span class="st" data-s="unloaded">Unloaded</span>
-        <span class="st" data-s="reading">Reading</span>
-        <span class="st" data-s="generating">Generating</span>
-        <span class="st" data-s="queued">Queued</span>
-        <span class="st" data-s="error">Error</span>
-      </div>
-      <div id="stateText" style="font-weight:600">—</div>
-      <div style="color:var(--muted);font-size:12px;margin-top:3px" id="stateSub">—</div>
-      <svg class="chart" id="speedChart" viewBox="0 0 300 70" preserveAspectRatio="none">
-        <path id="decodeLine" fill="none" stroke="#2ecc71" stroke-width="1.6" d=""></path>
-        <path id="prefillLine" fill="none" stroke="#4aa3ff" stroke-width="1.6" d=""></path>
-      </svg>
-      <div style="display:flex;justify-content:space-between;font-size:11px;color:var(--muted)">
-        <span>Speed, последние 60 сэмплов</span><span id="chartMax">—</span>
-      </div>
-      <div style="display:flex;gap:12px;font-size:11px;color:var(--muted);margin-top:2px">
-        <span><i style="display:inline-block;width:8px;height:8px;border-radius:2px;background:#2ecc71;margin-right:4px"></i>decode</span>
-        <span><i style="display:inline-block;width:8px;height:8px;border-radius:2px;background:var(--blue);margin-right:4px"></i>prefill</span>
-      </div>
-      <div class="bar" id="progressBarBox" style="margin-top:7px" title="Prefill / decode"><i id="progressBar" style="width:0%"></i></div>
-      <div style="display:flex;justify-content:space-between;font-size:11px;color:var(--muted);margin-top:2px">
-        <span id="progressText">prefill / decode —</span><span id="progressPct"></span>
+    <div class="card state-card">
+      <div class="speed-block">
+        <div class="speed-col">
+          <div class="speed-top">
+            <span class="speed-name prefill">Prefill</span>
+            <div class="speed-main">
+              <b id="chPrefillNow">—</b><span class="speed-unit">tok/s</span>
+            </div>
+            <div class="speed-stats">
+              <span class="speed-stat"><i>Average</i><b id="chPrefillAvg">—</b></span>
+              <span class="speed-stat"><i>Peak</i><b id="chPrefillPeak">—</b></span>
+            </div>
+          </div>
+          <div class="speed-plot">
+            <div class="speed-axis" title="t/s"><span id="chPrefillMax">1000</span><span id="chPrefillMid">500</span><span>0</span></div>
+            <div class="plot-main">
+              <svg class="chart" id="prefillChart" viewBox="0 0 300 120" preserveAspectRatio="none">
+                <defs>
+                  <linearGradient id="prefillFill" x1="0" y1="0" x2="0" y2="1">
+                    <stop offset="0%" stop-color="#4aa3ff" stop-opacity="0.35"></stop>
+                    <stop offset="100%" stop-color="#4aa3ff" stop-opacity="0"></stop>
+                  </linearGradient>
+                </defs>
+                <line class="grid" x1="0" x2="300" y1="4" y2="4"></line>
+                <line class="grid" x1="0" x2="300" y1="60" y2="60"></line>
+                <line class="grid" x1="0" x2="300" y1="116" y2="116"></line>
+                <path id="prefillArea" fill="url(#prefillFill)" d=""></path>
+                <path id="prefillLine" class="speed-line" fill="none" stroke="#4aa3ff" d=""></path>
+                <circle id="prefillDot" r="3" fill="#4aa3ff" stroke="#14141d" stroke-width="1.2" cx="0" cy="116"></circle>
+              </svg>
+              <div class="speed-time"><span>-60 с</span><span>-45 с</span><span>-30 с</span><span>-15 с</span><span>сейчас</span></div>
+            </div>
+          </div>
+        </div>
+        <div class="speed-col">
+          <div class="speed-top">
+            <span class="speed-name decode">Decode</span>
+            <div class="speed-main">
+              <b id="chDecodeNow">—</b><span class="speed-unit">tok/s</span>
+            </div>
+            <div class="speed-stats">
+              <span class="speed-stat"><i>Average</i><b id="chDecodeAvg">—</b></span>
+              <span class="speed-stat"><i>Peak</i><b id="chDecodePeak">—</b></span>
+            </div>
+          </div>
+          <div class="speed-plot">
+            <div class="speed-axis" title="t/s"><span id="chDecodeMax">120</span><span id="chDecodeMid">60</span><span>0</span></div>
+            <div class="plot-main">
+              <svg class="chart" id="decodeChart" viewBox="0 0 300 120" preserveAspectRatio="none">
+                <defs>
+                  <linearGradient id="decodeFill" x1="0" y1="0" x2="0" y2="1">
+                    <stop offset="0%" stop-color="#2ecc71" stop-opacity="0.35"></stop>
+                    <stop offset="100%" stop-color="#2ecc71" stop-opacity="0"></stop>
+                  </linearGradient>
+                </defs>
+                <line class="grid" x1="0" x2="300" y1="4" y2="4"></line>
+                <line class="grid" x1="0" x2="300" y1="60" y2="60"></line>
+                <line class="grid" x1="0" x2="300" y1="116" y2="116"></line>
+                <path id="decodeArea" fill="url(#decodeFill)" d=""></path>
+                <path id="decodeLine" class="speed-line" fill="none" stroke="#2ecc71" d=""></path>
+                <circle id="decodeDot" r="3" fill="#2ecc71" stroke="#14141d" stroke-width="1.2" cx="0" cy="116"></circle>
+              </svg>
+              <div class="speed-time"><span>-60 с</span><span>-45 с</span><span>-30 с</span><span>-15 с</span><span>сейчас</span></div>
+            </div>
+          </div>
+        </div>
       </div>
     </div>
     <div class="card">
-      <div class="k" style="font-size:11px;letter-spacing:.09em;text-transform:uppercase;color:var(--muted)">Model</div>
-      <div style="font-weight:700;font-size:16px;margin:4px 0 2px" id="monModel">—</div>
-      <div style="color:var(--muted);font-size:12px" id="monModelSub">—</div>
+      <div class="mon-head model-head">
+        <div>
+          <div class="k" style="font-size:11px;letter-spacing:.09em;text-transform:uppercase;color:var(--muted)">Model</div>
+          <div id="monModelSub" style="color:var(--muted);font-size:11px;margin-top:2px">—</div>
+        </div>
+        <div id="monModel">—</div>
+      </div>
       <div class="mon-stats">
         <div class="mon-stats__head"><span></span><span>last</span><span id="monRangeHead">since start</span></div>
         <div class="kv"><span>Decode t/s</span><b id="monDecodeLast">—</b><b id="monDecode">—</b></div>
@@ -240,17 +342,21 @@
     </div>
   </div>
 
-  <div class="grid mon-hw" style="margin-top:12px">
+  <div class="grid mon-hw" id="monHw" style="margin-top:12px">
+    <!-- row 1: general / runtime -->
+    <div class="metric"><div class="k">CPU</div><div class="v" id="hCpu">—</div><div class="s" id="hCpuSub">—</div></div>
+    <div class="metric"><div class="k">CPU temp</div><div class="v" id="hCpuTemp">—</div><div class="s" id="hCpuTempSub">—</div></div>
+    <div class="metric"><div class="k">System RAM</div><div class="v" id="hRam">—</div><div class="s" id="hRamSub">—</div></div>
+    <div class="metric"><div class="k">Experts in VRAM</div><div class="v" id="hExperts">—</div><div class="s" id="hExpertsSub">—</div></div>
+    <div class="metric"><div class="k">CPU power</div><div class="v" id="hCpuPower">—</div><div class="s" id="hCpuPowerSub">—</div></div>
+    <div class="metric"><div class="k">Disk</div><div class="v" id="hDisk" style="font-size:17px">—</div><div class="s">read / write</div></div>
+    <!-- row 2: GPU -->
     <div class="metric"><div class="k">GPU load</div><div class="v" id="hGpu">—</div><div class="s" id="hGpuName">—</div></div>
+    <div class="metric"><div class="k">GPU temp</div><div class="v" id="hTemp">—</div><div class="s" id="hTempSub">температура карты</div></div>
     <div class="metric"><div class="k">VRAM</div><div class="v" id="hVram">—</div><div class="s" id="hVramSub">—</div></div>
-    <div class="metric"><div class="k">GPU temp</div><div class="v" id="hTemp">—</div><div class="s">температура карты</div></div>
+    <div class="metric"><div class="k">VRAM free</div><div class="v" id="hVramFree">—</div><div class="s" id="hVramFreeSub">—</div></div>
     <div class="metric"><div class="k">Power</div><div class="v" id="hPower">—</div><div class="s" id="hPowerSub">—</div></div>
     <div class="metric"><div class="k">PCIe</div><div class="v" id="hPcie" style="font-size:17px">—</div><div class="s" id="hPcieSub">—</div></div>
-    <div class="metric"><div class="k">CPU</div><div class="v" id="hCpu">—</div><div class="s" id="hCpuSub">—</div></div>
-    <div class="metric"><div class="k">Disk</div><div class="v" id="hDisk" style="font-size:17px">—</div><div class="s">read / write</div></div>
-    <div class="metric"><div class="k">Context fill</div><div class="v" id="hCtx">—</div><div class="bar"><i id="hCtxBar" style="width:0%"></i></div><div class="s" id="hCtxSub">—</div></div>
-    <div class="metric"><div class="k">Experts in VRAM</div><div class="v" id="hExperts">—</div><div class="s" id="hExpertsSub">—</div></div>
-    <div class="metric"><div class="k">System RAM</div><div class="v" id="hRam">—</div><div class="s" id="hRamSub">—</div></div>
   </div>
 
   <div class="sec"><h2>Recent requests</h2><span class="count" id="reqCount">—</span></div>
@@ -330,12 +436,7 @@
     <div class="setfoot"><span id="idleStatus" style="font-size:12px;color:var(--muted)"></span></div>
   </div>
 
-  <div class="sec">
-    <h2>Модели</h2><span class="count" id="modelCount">—</span>
-    <span class="spacer"></span>
-    <a class="btn small primary" href="/harness" style="text-decoration:none"
-       title="Выбрать модели галочками и скопировать JSON + инструкцию для OpenCode">Импортировать в Harness (OpenCode) →</a>
-  </div>
+  <div class="sec"><h2>Модели</h2><span class="count" id="modelCount">—</span></div>
   <div id="modelGroups"></div>
 
   <div class="sec"><h2>Журнал</h2><span class="count">swaps.log</span></div>
@@ -362,6 +463,9 @@ let selected = "", models = [], state = null, mon = null, sharedOn = false, idle
 // unaffected; clearing again moves the baseline forward.
 const BASELINE_KEY = "strata_monitor_baseline";
 let baseline = null;
+// session peaks for adaptive chart scales (kept across the 60-slot window,
+// reset when the model/engine is reloaded)
+let peakDecode = 0, peakPrefill = 0, peakSessionKey = "";
 try {
   const saved = JSON.parse(localStorage.getItem(BASELINE_KEY) || "null");
   if (saved && Number(saved.time) > 0) baseline = saved;
@@ -428,7 +532,10 @@ function startModel(id, ev){
 }
 function pick(id){ selected = id; renderModels(); document.getElementById("selPill").textContent = "selected: " + id; }
 
+let refreshing = false;
 async function refresh(){
+  if (refreshing) return;
+  refreshing = true;
   try {
     const [rs, rm] = await Promise.all([api("/manager/state"), api("/v1/models")]);
     if (rs.status === 401 || rm.status === 401) { showKey(true); return; }
@@ -451,6 +558,8 @@ async function refresh(){
   } catch(e) {
     const el = document.getElementById("errline");
     el.style.display = "block"; el.textContent = "Нет связи с менеджером: " + e.message;
+  } finally {
+    refreshing = false;
   }
 }
 
@@ -474,6 +583,51 @@ function clearMonitor(){
   refresh();
 }
 
+function shortGpu(name){
+  return String(name || "GPU").replace(/^NVIDIA\s+/i, "").replace(/^(GeForce|Tesla)\s+/i, "").trim() || String(name || "GPU");
+}
+
+// per-GPU metric cards live in the same mon-hw grid (2+ cards only):
+// 5 separate tiles per GPU (load, VRAM, temp, power, PCIe), same shape as the top grid
+function renderGpuDetails(gsum){
+  const grid = document.getElementById("monHw");
+  if (!grid) return;
+  grid.querySelectorAll(".gpu-detail").forEach(el => el.remove());
+  if (!gsum || !gsum.multiple) return;
+  for (const p of gsum.per) {
+    const idx = Number(p.index) + 1;
+    const pctW = p.total > 0 ? Math.max(0, Math.min(100, p.used / p.total * 100)) : 0;
+    const pctTxt = p.total > 0 ? pctW.toFixed(0) + "%" : "—";
+    const cards = [];
+    cards.push('<div class="k">GPU ' + idx + ' · load</div>'
+      + '<div class="v">' + n1(p.util) + ' <small>%</small></div>'
+      + '<div class="s">' + esc(p.name) + '</div>');
+    cards.push('<div class="k">GPU ' + idx + ' · temp</div>'
+      + '<div class="v">' + (p.temp != null ? n1(p.temp) + ' <small>°C</small>' : '—') + '</div>'
+      + '<div class="s">' + (p.temp != null ? esc(shortGpu(p.name)) : 'нет датчика') + '</div>');
+    cards.push('<div class="k">GPU ' + idx + ' · VRAM</div>'
+      + '<div class="v">' + gi(p.used) + ' <small>/ ' + gi(p.total) + ' GB</small></div>'
+      + '<div class="s">' + pctTxt + ' · свободно ' + gi(p.free) + ' GB</div>');
+    cards.push('<div class="k">GPU ' + idx + ' · free</div>'
+      + '<div class="v">' + gi(p.free) + ' <small>GB</small></div>'
+      + '<div class="s">' + (p.total > 0 ? (100 - pctW).toFixed(0) + '% свободно' : '—') + '</div>');
+    cards.push('<div class="k">GPU ' + idx + ' · power</div>'
+      + '<div class="v">' + (p.power != null ? n1(p.power) + ' <small>W</small>' : '—') + '</div>'
+      + '<div class="s">' + (p.power != null
+        ? (p.powerLimit ? 'лимит ' + Math.round(p.powerLimit) + ' W' : esc(shortGpu(p.name)))
+        : esc(shortGpu(p.name))) + '</div>');
+    cards.push('<div class="k">GPU ' + idx + ' · PCIe</div>'
+      + '<div class="v" style="font-size:17px">' + (p.pcie ? esc(p.pcie) : '—') + '</div>'
+      + '<div class="s">' + (p.pcieRx != null ? 'RX ' + n1(p.pcieRx) + ' MB/s' : esc(shortGpu(p.name))) + '</div>');
+    for (const inner of cards) {
+      const d = document.createElement("div");
+      d.className = "metric gpu-detail";
+      d.innerHTML = inner;
+      grid.appendChild(d);
+    }
+  }
+}
+
 function renderAll(){
   const s = state || {}, m = mon || {};
   const eng = m.engine || {}, live = m.live || {}, hw = m.hardware || {}, hs = m.hardware_static || {}, tot = m.totals || {};
@@ -481,7 +635,13 @@ function renderAll(){
   if (baseline && tot.since != null &&
       (Number(tot.since) !== Number(baseline.since) || (Number(tot.requests) || 0) < (Number(baseline.requests) || 0)))
     dropBaseline();
-  const g = (s.gpus && s.gpus[0]) || null;
+  // One card keeps the old tiles; two or more cards automatically show totals
+  // (VRAM sum, mean load, max temp) plus the per-GPU breakdown section.
+  const stateGpus = Array.isArray(s.gpus) ? s.gpus : [];
+  const monGpus = Array.isArray(hw.gpus) ? hw.gpus : [];
+  const gpus = monGpus.length ? monGpus : stateGpus;
+  const gsum = DashboardView.gpuSummary(gpus);
+  const g = gpus[0] || null;
   const mode = DashboardView.mode(s);
   const running = DashboardView.isRunning(s);
 
@@ -518,43 +678,71 @@ function renderAll(){
   // manager metrics
   document.getElementById("mDecode").innerHTML = n1(s.decode_now) + ' <small>t/s</small>';
   document.getElementById("mPrefill").innerHTML = n1(s.prefill_last) + ' <small>t/s</small>';
-  if (g && g.mem_total) {
-    document.getElementById("mVram").innerHTML = gi(g.mem_used) + ' <small>/ ' + gi(g.mem_total) + ' GiB</small>';
-    document.getElementById("mVramBar").style.width = Math.min(100, g.mem_used/g.mem_total*100).toFixed(0) + "%";
-    document.getElementById("mVramSub").textContent = "свободно " + gi(g.mem_total-g.mem_used) + " GiB";
+  // CPU load card (VRAM stays in the mon-hw row and per-GPU tiles)
+  const cpuPct = (s.cpu != null && isFinite(Number(s.cpu))) ? Number(s.cpu)
+    : (hw.cpu != null && isFinite(Number(hw.cpu)) ? Number(hw.cpu) : null);
+  document.getElementById("mCpu").innerHTML = cpuPct != null ? (n1(cpuPct) + ' <small>%</small>') : "—";
+  document.getElementById("mCpuBar").style.width = cpuPct != null
+    ? Math.max(0, Math.min(100, cpuPct)).toFixed(0) + "%" : "0%";
+  document.getElementById("mCpuSub").textContent = (hs.cores && hs.threads)
+    ? (hs.cores + " cores · " + hs.threads + " threads") : "загрузка процессора";
+  // context fill: current prompt + generated tokens against the loaded model's context
+  const ctxLen = Number(s.context) || Number(eng.max_context) || 0;
+  const lastReq = (m.requests && m.requests[0]) ? m.requests[0] : null;
+  const ctxPrompt = (live.prompt_total != null ? Number(live.prompt_total) : (lastReq ? Number(lastReq.prompt_total) || 0 : 0)) || 0;
+  const ctxGen = (live.generated != null ? Number(live.generated) : (lastReq ? Number(lastReq.output_tokens) || 0 : 0)) || 0;
+  const ctxUsed = ctxPrompt + ctxGen;
+  const ctxPct = ctxLen > 0 ? Math.min(100, 100 * ctxUsed / ctxLen) : 0;
+  document.getElementById("mCtx").innerHTML = ctxLen > 0 ? (Math.round(ctxPct) + ' <small>%</small>') : "—";
+  document.getElementById("mCtxBar").style.width = ctxLen > 0 ? ctxPct.toFixed(1) + "%" : "0%";
+  const fmtCtxK = n => {
+    const k = n / 1024;
+    return (Math.abs(k - Math.round(k)) < 0.05 ? String(Math.round(k)) : k.toFixed(1)) + "K";
+  };
+  document.getElementById("mCtxSub").textContent = ctxLen > 0
+    ? (fmtCtxK(ctxUsed) + " / " + fmtCtxK(ctxLen)) : "контекст не задан";
+  if (gsum.count) {
+    document.getElementById("mGpu").innerHTML = n1(gsum.util) + ' <small>%</small>';
+    document.getElementById("mGpuBar").style.width = Math.max(0, Math.min(100, Number(gsum.util) || 0)).toFixed(0) + "%";
+    if (gsum.multiple) {
+      const sub = document.getElementById("mGpuSub");
+      sub.textContent = gsum.per.map(p => "GPU" + (Number(p.index) + 1) + " " + n1(p.util) + "%").join(" · ");
+      sub.title = gsum.per.map(p => shortGpu(p.name) + ": " + n1(p.util) + "%").join("\n");
+    } else {
+      const one = gsum.per[0];
+      const sub = document.getElementById("mGpuSub");
+      sub.textContent = n1(one.temp) + " °C · " + one.name;
+      sub.title = "";
+    }
   } else {
-    document.getElementById("mVram").innerHTML = "—"; document.getElementById("mVramBar").style.width = "0%";
-    document.getElementById("mVramSub").textContent = "нет данных";
-  }
-  if (s.ram_total) {
-    document.getElementById("mRam").innerHTML = gi(s.ram_used) + ' <small>/ ' + gi(s.ram_total) + ' GiB</small>';
-    document.getElementById("mRamBar").style.width = Math.min(100, s.ram_used/s.ram_total*100).toFixed(0) + "%";
-    document.getElementById("mRamSub").textContent = "cpu " + n1(s.cpu) + "%";
-  } else { document.getElementById("mRam").innerHTML = "—"; }
-  if (g) {
-    document.getElementById("mGpu").innerHTML = n1(g.util) + ' <small>%</small>';
-    document.getElementById("mGpuSub").textContent = n1(g.temp) + " °C · " + (g.name || "GPU");
-  } else {
-    document.getElementById("mGpu").innerHTML = "—"; document.getElementById("mGpuSub").textContent = "—";
+    document.getElementById("mGpu").innerHTML = "—"; document.getElementById("mGpuBar").style.width = "0%";
+    document.getElementById("mGpuSub").textContent = "—";
   }
   document.getElementById("mEngine").textContent = s.engine_state || "—";
   document.getElementById("mEngineSub").textContent = "manager " + n1(s.manager_mib) + " MB";
 
-  const swap = document.getElementById("swapText");
-  const bar = document.getElementById("swapBar");
-  // the strip reports the transition itself (load vs unload + elapsed time).
-  // The last log line stays in the journal below and in the hover title: pasting
-  // it here made "switch did not finish ..." look like the current state.
+  // transition status/progress comes from the view-model (hero itself shows the
+  // "загрузка ... · N с" text; the old duplicate strip under it was removed)
   const swapView = DashboardView.swapView(s);
-  swap.textContent = swapView.text;
-  const lastLog = (s.log && s.log.length) ? s.log[s.log.length-1] : "";
-  swap.title = lastLog;
-  bar.className = "bar" + (swapView.anim ? " anim" : "");
-  bar.innerHTML = swapView.anim ? "<i></i>" : '<i style="width:100%"></i>';
-  document.getElementById("swapDot").className = "dot " + swapView.dot;
+  // the whole hero card is the progress bar only during a transition: while loading
+  // green fills left-to-right; in a static state the fill is hidden, leaving the
+  // old hero card style (green when running, red when stopped)
+  const fill = document.getElementById("heroFill");
+  const transitional = swapView.kind === "loading" || swapView.kind === "unloading" || swapView.kind === "stopping";
+  if (transitional) {
+    let fillCls = "hero-fill sweep";
+    if (swapView.kind === "loading") fillCls += " green";
+    else fillCls += " warn";
+    fill.className = fillCls;
+    fill.style.display = "block";
+    fill.style.width = Math.max(0, Math.min(95, Number(swapView.progress) || 0)).toFixed(1) + "%";
+  } else {
+    fill.style.display = "none";
+    fill.style.width = "0%";
+  }
   document.getElementById("swapQueue").textContent = "queue " + DashboardView.queueCount(s);
 
-  renderMonitor(m, eng, live, hw, hs, tot);
+  renderMonitor(m, eng, live, hw, hs, tot, gsum);
   renderModels();
 
   const log = (s.log || []).slice().reverse();
@@ -562,26 +750,64 @@ function renderAll(){
   document.getElementById("selPill").textContent = "selected: " + (selected || "—");
 }
 
-function renderMonitor(m, eng, live, hw, hs, tot){
+function renderMonitor(m, eng, live, hw, hs, tot, gsum){
+  const s = state || {};
   const st = (live.state || (m.engine ? "idle" : "unloaded") || "idle").toLowerCase();
   for (const el of document.querySelectorAll("#states .st")) {
     const on = el.dataset.s === st;
     el.className = "st" + (on ? " on " + (st==="reading"?"read":st==="generating"?"gen":st==="queued"?"q":st==="error"?"err":"") : "");
   }
-  const names = {idle:"Ждёт запроса", unloaded:"Не загружена", reading:"Читает промпт",
-                 generating:"Генерирует", queued:"В очереди", error:"Ошибка"};
-  document.getElementById("stateText").textContent = names[st] || st;
-  const gen = live.generated != null ? live.generated
-    : (m.requests && m.requests[0] && (!baseline || Number(m.requests[0].time) >= Number(baseline.time))
-        ? m.requests[0].output_tokens : null);
-  document.getElementById("stateSub").textContent = gen != null ? ("last: " + gen + " tokens") : "—";
 
-  // speed chart: decode in green, prefill in blue; each line is scaled to its own
-  // maximum, so a 200 t/s prefill does not flatten a 20 t/s decode into the floor.
-  // After Clear the chart keeps a 60-slot window: pre-clear slots are null, so the
-  // new line grows in from the right instead of stretching across the whole width.
   const histDecode = (m.history && m.history.tok_s) || [];
   const histPrefill = (m.history && m.history.prefill_tok_s_mean) || [];
+  // live speeds are needed for the session peaks before scales/charts are drawn
+  const decLive = st === "generating" && live.tok_s != null && isFinite(Number(live.tok_s)) ? Number(live.tok_s) : null;
+  const preLive = st === "reading" && live.prefill_tok_s_mean != null && isFinite(Number(live.prefill_tok_s_mean))
+    ? Number(live.prefill_tok_s_mean) : null;
+  // speed charts: adaptive Y scale from the session peak since the model was loaded.
+  // Peak is kept across the 60-slot window and reset on model/engine reload (key
+  // includes preset/model and the engine totals start timestamp).
+  const sessionKey = [s.loaded_preset || "", s.loaded_model || "", eng.model || "",
+    tot.since != null ? String(tot.since) : ""].join("|");
+  if (sessionKey !== peakSessionKey) {
+    peakSessionKey = sessionKey;
+    peakDecode = 0;
+    peakPrefill = 0;
+  }
+  const reqNewTokens = r => (r.prompt_read != null && Number(r.prompt_read) > 0) ? Number(r.prompt_read)
+    : Math.max(0, Number(r.prompt_tokens) - Number(r.reused));
+  if (peakDecode === 0 && peakPrefill === 0) {
+    for (const r of (m.requests || [])) {
+      const d = Number(r.decode_ms) > 0 && Number(r.output_tokens) > 0
+        ? Number(r.output_tokens) / (Number(r.decode_ms) / 1000)
+        : (Number(r.decode_tok_s) > 0 ? Number(r.decode_tok_s) : 0);
+      const nt = reqNewTokens(r);
+      const p = Number(r.prompt_ms) > 0 && nt > 0 ? nt / (Number(r.prompt_ms) / 1000) : 0;
+      if (d > peakDecode) peakDecode = d;
+      if (p > peakPrefill) peakPrefill = p;
+    }
+  }
+  const seriesMax = (series, liveVal) => {
+    let mx = 0;
+    for (const v of series) {
+      const n = Number(v);
+      if (v != null && isFinite(n) && n > mx) mx = n;
+    }
+    if (liveVal != null && liveVal > mx) mx = liveVal;
+    return mx;
+  };
+  peakDecode = Math.max(peakDecode, seriesMax(histDecode, decLive));
+  peakPrefill = Math.max(peakPrefill, seriesMax(histPrefill, preLive));
+  // tiered rounding up of the scale boundary:
+  //   <=50 -> tens, (50,200] -> 25s, (200,500] -> 50s, >500 -> 100s
+  const niceMax = peak => {
+    if (!(peak > 0)) return 10;
+    if (peak <= 50) return Math.max(10, Math.ceil(peak / 10) * 10);
+    if (peak <= 200) return Math.ceil(peak / 25) * 25;
+    if (peak <= 500) return Math.ceil(peak / 50) * 50;
+    return Math.ceil(peak / 100) * 100;
+  };
+  const decMax = niceMax(peakDecode), preMax = niceMax(peakPrefill);
   const histLen = Math.max(histDecode.length, histPrefill.length);
   let histStart = 0;
   if (baseline) {
@@ -594,25 +820,40 @@ function renderMonitor(m, eng, live, hw, hs, tot){
   const pad = new Array(Math.max(0, 60 - Math.max(dec.length, pr.length))).fill(null);
   const vals = pad.concat(dec);
   const pre = pad.concat(pr);
-  const max = Math.max(1, ...vals.map(v => v == null ? 0 : (Number(v) || 0)));
-  const maxPrefill = Math.max(0, ...pre.map(v => v == null ? 0 : (Number(v) || 0)));
   const chartPath = (series, top) => {
     let d = "", pen = false;
     series.forEach((v, i) => {
       if (v == null) { pen = false; return; }
       const x = (i / Math.max(1, series.length - 1)) * 300;
-      const y = 68 - (Math.max(0, Number(v) || 0) / top) * 64;
+      const ratio = Math.min(1, Math.max(0, Number(v) || 0) / top);
+      const y = 116 - ratio * 112;
       d += (pen ? "L" : "M") + x.toFixed(1) + "," + y.toFixed(1);
       pen = true;
     });
     return d;
   };
-  document.getElementById("decodeLine").setAttribute("d", chartPath(vals, max));
-  document.getElementById("prefillLine").setAttribute("d", maxPrefill > 0 ? chartPath(pre, maxPrefill) : "");
-  const limits = [];
-  if (max > 1) limits.push("decode " + max.toFixed(1));
-  if (maxPrefill > 0) limits.push("prefill " + maxPrefill.toFixed(1));
-  document.getElementById("chartMax").textContent = limits.length ? (limits.join(" · ") + " t/s") : "—";
+  // line + translucent gradient area under it + highlighted last point
+  const setSpeedChart = (prefix, series, top) => {
+    const line = chartPath(series, top);
+    document.getElementById(prefix + "Line").setAttribute("d", line);
+    document.getElementById(prefix + "Area").setAttribute("d", line ? line + "L300.0,116.0L0.0,116.0Z" : "");
+    const lastVal = series.length ? Number(series[series.length - 1]) || 0 : 0;
+    const y = 116 - Math.min(1, Math.max(0, lastVal) / top) * 112;
+    const dot = document.getElementById(prefix + "Dot");
+    dot.setAttribute("cx", "300");
+    dot.setAttribute("cy", y.toFixed(1));
+  };
+  // with no activity both charts draw a flat zero line instead of disappearing;
+  // null samples (no reading/generation at that moment) count as 0
+  const decLine = vals.map(v => v == null ? 0 : v);
+  const preLine = pre.map(v => v == null ? 0 : v);
+  setSpeedChart("decode", decLine, decMax);
+  setSpeedChart("prefill", preLine, preMax);
+  const axisLabel = v => Number.isInteger(v) ? String(v) : v.toFixed(1);
+  document.getElementById("chDecodeMax").textContent = axisLabel(decMax);
+  document.getElementById("chDecodeMid").textContent = axisLabel(decMax / 2);
+  document.getElementById("chPrefillMax").textContent = axisLabel(preMax);
+  document.getElementById("chPrefillMid").textContent = axisLabel(preMax / 2);
 
   // one bar for the whole request: blue while the prompt is read, green while
   // the answer is generated. prompt_read counts NEW tokens only, so the prefill
@@ -631,20 +872,19 @@ function renderMonitor(m, eng, live, hw, hs, tot){
   const prefillShare = reading ? (newTok > 0 && readKnown ? Math.max(0, Math.min(1, readTok / newTok)) : 0) : 0;
   const decodeShare = writing ? (genKnown && genMax > 0 ? Math.max(0, Math.min(1, genDone / genMax)) : 0) : 0;
   const share = reading ? prefillShare : decodeShare;
-  const barBox = document.getElementById("progressBarBox");
-  barBox.className = "bar" + (reading ? " blue" : writing ? " green" : "");
-  barBox.title = reading ? "Prefill — чтение промпта" : writing ? "Decode — текущая генерация" : "Prefill / decode";
-  document.getElementById("progressBar").style.width = (share*100).toFixed(1) + "%";
-  document.getElementById("progressText").textContent = reading
-    ? (readKnown ? ("prefill " + readTok + " / " + newTok + " новых tok") : ("prefill … / " + newTok + " новых tok"))
-    : writing ? ("decode " + (genKnown ? genDone : "…") + (genMax > 0 ? " / " + genMax : "") + " tok")
-    : "prefill / decode —";
-  document.getElementById("progressPct").textContent = reading && readKnown ? (Math.round(prefillShare*100) + "%")
-    : writing && genMax > 0 ? (Math.round(decodeShare*100) + "%") : "";
+  // the request progress fills the active state pill itself (blue Reading / green
+  // Generating); idle pills stay plain, so there is no stray empty bar under charts
+  for (const el of document.querySelectorAll("#states .st")) el.style.removeProperty("--p");
+  if (reading || writing) {
+    const activePill = document.querySelector("#states .st.on");
+    if (activePill) activePill.style.setProperty("--p", (share * 100).toFixed(1) + "%");
+  }
 
+  document.getElementById("engineVerPill").textContent = eng.version ? ("engine v" + eng.version) : "engine —";
   document.getElementById("monModel").textContent = eng.model || "—";
-  document.getElementById("monModelSub").textContent = eng.model ?
-    (Math.round((eng.max_context||0)/1024) + "K context · engine v" + (eng.version||"?")) : "нет данных";
+  const modelCtx = Number(s.context) || Number(eng.max_context) || 0;
+  document.getElementById("monModelSub").textContent = modelCtx > 0
+    ? (DashboardView.ctxLabel(modelCtx) + " context") : "—";
   const allReqs = m.requests || [];
   const last = allReqs[0] || null;
   // rows and averages only count samples/requests after the Clear baseline
@@ -674,6 +914,41 @@ function renderMonitor(m, eng, live, hw, hs, tot){
     ? (100*num(lastSince.drafts_accepted)/num(lastSince.drafts_offered)) : null;
   const tpsText = (v, digits) => v != null ? v.toFixed(digits) : "—";
   const pctText = (v, digits) => v != null ? v.toFixed(digits) + "%" : "—";
+  // stats per chart window: Average over positive samples (fallback to the last
+  // request), Peak is the session peak since model load, Current = live speed
+  // while generating/reading or last positive sample/last request
+  const seriesStats = (series, liveVal, lastReq, sessionPeak) => {
+    const pos = [];
+    for (const v of series) {
+      const n = Number(v);
+      if (v != null && isFinite(n) && n > 0) pos.push(n);
+    }
+    const fallback = lastReq != null ? Number(lastReq) : null;
+    const avg = pos.length ? pos.reduce((a, b) => a + b, 0) / pos.length : fallback;
+    const peak = sessionPeak > 0 ? sessionPeak : (pos.length ? Math.max(...pos) : fallback);
+    const cur = liveVal != null ? liveVal : (pos.length ? pos[pos.length - 1] : fallback);
+    return { avg, peak, cur };
+  };
+  const setSpeedStats = (prefix, stats) => {
+    document.getElementById(prefix + "Now").textContent = stats.cur != null ? n1(stats.cur) : "—";
+    document.getElementById(prefix + "Avg").textContent = stats.avg != null ? n1(stats.avg) : "—";
+    document.getElementById(prefix + "Peak").textContent = stats.peak != null ? n1(stats.peak) : "—";
+    // order the stat rows by value, smallest first; "—" goes last
+    const box = document.getElementById(prefix + "Now").closest(".speed-col").querySelector(".speed-stats");
+    const items = [...box.querySelectorAll(".speed-stat")].map(el => {
+      const raw = el.querySelector("b").textContent.trim();
+      return { el, n: raw === "—" ? null : Number(raw) };
+    });
+    items.sort((a, b) => {
+      if (a.n == null && b.n == null) return 0;
+      if (a.n == null) return 1;
+      if (b.n == null) return -1;
+      return a.n - b.n;
+    });
+    items.forEach((it, i) => { it.el.style.order = String(i); });
+  };
+  setSpeedStats("chDecode", seriesStats(decLine, decLive, lastDec, peakDecode));
+  setSpeedStats("chPrefill", seriesStats(preLine, preLive, lastPre, peakPrefill));
   document.getElementById("monDecodeLast").textContent = tpsText(lastDec, 1);
   document.getElementById("monDecode").textContent = tpsText(decodeAvg, 1);
   document.getElementById("monPrefillLast").textContent = tpsText(lastPre, 0);
@@ -711,34 +986,71 @@ function renderMonitor(m, eng, live, hw, hs, tot){
     document.getElementById("monSince").textContent = d.toLocaleTimeString([], {hour:"2-digit",minute:"2-digit"}) + " · " + reqsSince + " requests";
   } else document.getElementById("monSince").textContent = "—";
 
-  // hardware
-  document.getElementById("hGpu").innerHTML = hw.gpu_util != null ? (n1(hw.gpu_util) + ' <small>%</small>') : "—";
-  document.getElementById("hGpuName").textContent = hs.gpu_name || "GPU";
-  if (hw.gpu_mem_total) {
-    document.getElementById("hVram").innerHTML = gi(hw.gpu_mem_used) + ' <small>/ ' + gi(hw.gpu_mem_total) + ' GB</small>';
-    document.getElementById("hVramSub").textContent = (eng.expert_slots||0) + " experts cached";
-  } else { document.getElementById("hVram").innerHTML = "—"; document.getElementById("hVramSub").textContent = "—"; }
-  document.getElementById("hTemp").innerHTML = hw.gpu_temp != null ? (n1(hw.gpu_temp) + ' <small>°C</small>') : "—";
-  document.getElementById("hPower").innerHTML = hw.gpu_power != null ? (n1(hw.gpu_power) + ' <small>W</small>') : "—";
-  document.getElementById("hPowerSub").textContent = hw.gpu_power_limit ? ("of " + Math.round(hw.gpu_power_limit) + " W limit") : "—";
-  document.getElementById("hPcie").textContent = hw.gpu_pcie_gen ? ("Gen" + hw.gpu_pcie_gen + "x" + hw.gpu_pcie_width) : "—";
-  document.getElementById("hPcieSub").textContent = (hw.gpu_pcie_rx_mb != null) ? ("to GPU " + n1(hw.gpu_pcie_rx_mb) + " MB/s") : "—";
+  // hardware: one card keeps the original engine hardware fields; two or more
+  // show the aggregate (mean load, summed VRAM/power, hottest temp) from gsum
+  const multi = !!(gsum && gsum.multiple);
+  const hasGpu = !!(gsum && gsum.count);
+  if (multi) {
+    document.getElementById("hGpu").innerHTML = n1(gsum.util) + ' <small>%</small>';
+    document.getElementById("hGpuName").textContent = gsum.count + " GPU · среднее";
+    document.getElementById("hVram").innerHTML = gi(gsum.used) + ' <small>/ ' + gi(gsum.total) + ' GB</small>';
+    document.getElementById("hVramSub").textContent = gsum.per.map(p => shortGpu(p.name) + " " + gi(p.used)).join(" · ");
+    document.getElementById("hTemp").innerHTML = gsum.temp != null ? (n1(gsum.temp) + ' <small>°C</small>') : "—";
+    document.getElementById("hTempSub").textContent = "макс. из " + gsum.count + " GPU";
+    document.getElementById("hPower").innerHTML = gsum.power != null ? (n1(gsum.power) + ' <small>W</small>') : "—";
+    document.getElementById("hPowerSub").textContent = gsum.powerLimit
+      ? ("сумма · лимит " + Math.round(gsum.powerLimit) + " W") : "—";
+    document.getElementById("hPcie").textContent = gsum.pcieLabel || "—";
+    document.getElementById("hPcieSub").textContent = gsum.pcieRx != null
+      ? ("to GPU " + n1(gsum.pcieRx) + " MB/s (сумма)") : "—";
+  } else {
+    document.getElementById("hGpu").innerHTML = hw.gpu_util != null ? (n1(hw.gpu_util) + ' <small>%</small>') : "—";
+    document.getElementById("hGpuName").textContent = hs.gpu_name || (hasGpu ? gsum.per[0].name : "GPU");
+    if (hw.gpu_mem_total) {
+      document.getElementById("hVram").innerHTML = gi(hw.gpu_mem_used) + ' <small>/ ' + gi(hw.gpu_mem_total) + ' GB</small>';
+      document.getElementById("hVramSub").textContent = (eng.expert_slots||0) + " experts cached";
+    } else { document.getElementById("hVram").innerHTML = "—"; document.getElementById("hVramSub").textContent = "—"; }
+    document.getElementById("hTemp").innerHTML = hw.gpu_temp != null ? (n1(hw.gpu_temp) + ' <small>°C</small>') : "—";
+    document.getElementById("hTempSub").textContent = "температура карты";
+    document.getElementById("hPower").innerHTML = hw.gpu_power != null ? (n1(hw.gpu_power) + ' <small>W</small>') : "—";
+    document.getElementById("hPowerSub").textContent = hw.gpu_power_limit ? ("of " + Math.round(hw.gpu_power_limit) + " W limit") : "—";
+    document.getElementById("hPcie").textContent = hw.gpu_pcie_gen ? ("Gen" + hw.gpu_pcie_gen + "x" + hw.gpu_pcie_width) : "—";
+    document.getElementById("hPcieSub").textContent = (hw.gpu_pcie_rx_mb != null) ? ("to GPU " + n1(hw.gpu_pcie_rx_mb) + " MB/s") : "—";
+  }
   document.getElementById("hCpu").innerHTML = hw.cpu != null ? (n1(hw.cpu) + ' <small>%</small>') : "—";
   document.getElementById("hCpuSub").textContent = hs.cores ? (hs.cores + " cores · " + hs.threads + " threads") : "—";
   document.getElementById("hDisk").textContent = (hw.disk_read_mb != null) ? (n1(hw.disk_read_mb) + " / " + n1(hw.disk_write_mb) + " MB/s") : "—";
+  const cpuTemp = (s.cpu_temp != null && isFinite(Number(s.cpu_temp))) ? Number(s.cpu_temp)
+    : ((hw.cpu_temp != null && isFinite(Number(hw.cpu_temp))) ? Number(hw.cpu_temp) : null);
+  const ctEl = document.getElementById("hCpuTemp");
+  ctEl.innerHTML = cpuTemp != null ? (n1(cpuTemp) + ' <small>°C</small>') : "—";
+  document.getElementById("hCpuTempSub").textContent = cpuTemp != null
+    ? (s.cpu_temp_source || "CPU")
+    : (s.cpu_temp_error ? "датчик недоступен" : "нет данных");
+  ctEl.title = cpuTemp == null && s.cpu_temp_error ? String(s.cpu_temp_error) : "";
+  const freeBytes = hasGpu ? gsum.free
+    : ((hw.gpu_mem_total != null && hw.gpu_mem_used != null) ? Math.max(0, Number(hw.gpu_mem_total) - Number(hw.gpu_mem_used)) : null);
+  const totalBytes = hasGpu ? gsum.total : (hw.gpu_mem_total != null ? Number(hw.gpu_mem_total) : 0);
+  document.getElementById("hVramFree").innerHTML = freeBytes != null
+    ? (gi(freeBytes) + ' <small>GB</small>') : "—";
+  document.getElementById("hVramFreeSub").textContent = (freeBytes != null && totalBytes > 0)
+    ? (Math.round(100 * freeBytes / totalBytes) + "% свободно") : "—";
 
-  const ctxMax = eng.max_context || 0;
-  const used = (live.prompt_total != null ? live.prompt_total : (last ? last.prompt_total : 0)) || 0;
-  const answer = (live.generated != null ? live.generated : (last ? last.output_tokens : 0)) || 0;
-  const usedPct = ctxMax ? Math.min(100, 100*(used+answer)/ctxMax) : 0;
-  document.getElementById("hCtx").textContent = ctxMax ? (Math.round(usedPct) + "%") : "—";
-  document.getElementById("hCtxBar").style.width = usedPct.toFixed(1) + "%";
-  document.getElementById("hCtxSub").textContent = ctxMax ? ((used+answer) + " / " + Math.round(ctxMax/1024) + "K") : "—";
+  const cpuPower = (s.cpu_power != null && isFinite(Number(s.cpu_power))) ? Number(s.cpu_power)
+    : ((hw.cpu_power != null && isFinite(Number(hw.cpu_power))) ? Number(hw.cpu_power) : null);
+  const cpEl = document.getElementById("hCpuPower");
+  cpEl.innerHTML = cpuPower != null ? (n1(cpuPower) + ' <small>W</small>') : "—";
+  document.getElementById("hCpuPowerSub").textContent = cpuPower != null
+    ? (s.cpu_power_source || "CPU")
+    : (s.cpu_temp_error ? "датчик недоступен" : "нет данных");
+  cpEl.title = cpuPower == null && s.cpu_temp_error ? String(s.cpu_temp_error) : "";
 
   document.getElementById("hExperts").textContent = eng.expert_slots != null ? String(eng.expert_slots) : "—";
   document.getElementById("hExpertsSub").textContent = eng.expert_cache_mib ? ("· " + gi(eng.expert_cache_mib*1048576) + " GB") : "—";
   document.getElementById("hRam").innerHTML = hw.ram_total ? (gi(hw.ram_used) + ' <small>/ ' + gi(hw.ram_total) + ' GB</small>') : "—";
   document.getElementById("hRamSub").textContent = "system RAM";
+
+  renderGpuDetails(gsum);
 
   // requests table
   const shownReqs = sinceReqs.slice(0, 10);

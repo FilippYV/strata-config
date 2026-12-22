@@ -101,12 +101,25 @@
     return n > 0 ? n : 8080;
   }
 
-  function baseUrl(data) {
+  // User-entered host/IP from the /harness page. Empty means "use the manager's
+  // default". Accepts "100.112.148.4", "100.112.148.4:8080", "server" or a full
+  // "http://host:port/v1" URL and always yields a base URL ending in /v1.
+  function baseUrl(data, host) {
+    var h = String(host == null ? "" : host).trim();
+    if (h) {
+      if (h.indexOf("://") >= 0) {
+        h = h.replace(/\/+$/, "");
+        return /\/v1$/i.test(h) ? h : h + "/v1";
+      }
+      h = h.replace(/\/+$/, "");
+      if (h && !/:\d+$/.test(h)) h += ":" + publicPort(data);
+      if (h) return "http://" + h + "/v1";
+    }
     if (data && typeof data.base_url === "string" && data.base_url) return data.base_url;
     return "http://localhost:" + publicPort(data) + "/v1";
   }
 
-  function buildProvider(data, groupName, selectedIds) {
+  function buildProvider(data, groupName, selectedIds, host) {
     var port = publicPort(data);
     var models = {};
     selectedModels(data, groupName, selectedIds).forEach(function (m) {
@@ -117,7 +130,7 @@
       package: "aisdk:@ai-sdk/openai-compatible",
       settings: {
         apiKey: String((data && data.api_key) || ""),
-        baseURL: baseUrl(data)
+        baseURL: baseUrl(data, host)
       },
       compatibility: {
         reasoningField: "reasoning_content",
@@ -127,9 +140,9 @@
     };
   }
 
-  function buildProviderJson(data, groupName, selectedIds) {
+  function buildProviderJson(data, groupName, selectedIds, host) {
     var entry = {};
-    entry[PROVIDER_KEY] = buildProvider(data, groupName, selectedIds);
+    entry[PROVIDER_KEY] = buildProvider(data, groupName, selectedIds, host);
     return JSON.stringify(entry, null, 2) + "\n";
   }
 
@@ -141,11 +154,11 @@
     return Math.round(n / 1024) + "K";
   }
 
-  function buildInstructions(data, groupName, selectedIds) {
+  function buildInstructions(data, groupName, selectedIds, host) {
     var group = findGroup(data, groupName);
     var models = selectedModels(data, group.name, selectedIds);
     var def = defaultModelId(data, group.name, selectedIds);
-    var json = buildProviderJson(data, group.name, selectedIds).replace(/\n$/, "");
+    var json = buildProviderJson(data, group.name, selectedIds, host).replace(/\n$/, "");
     var lines = [];
     lines.push("Задача: добавить модели группы «" + (group.name || "—") + "» Strata Manager в harness OpenCode.");
     lines.push("");
@@ -169,7 +182,7 @@
     lines.push("5. В OpenCode выбери провайдер \"" + PROVIDER_KEY + "\" и нужную модель; например,");
     lines.push("   модель по умолчанию: strata_engine/" + (def || "<id>") + "#high");
     lines.push("   Переключение модели автоматически перезапускает движок через менеджер");
-    lines.push("   (свап ~1–3 мин); baseURL — " + baseUrl(data) + ".");
+    lines.push("   (свап ~1–3 мин); baseURL — " + baseUrl(data, host) + ".");
     lines.push("");
     lines.push("Модели для импорта (" + models.length + " из группы «" + (group.name || "—") + "»):");
     if (models.length) {
@@ -205,6 +218,7 @@
     defaultModelId: defaultModelId,
     reasoningLevels: reasoningLevels,
     ctxLabel: ctxLabel,
+    baseUrl: baseUrl,
     buildProvider: buildProvider,
     buildProviderJson: buildProviderJson,
     buildInstructions: buildInstructions

@@ -23,7 +23,13 @@ dashboard/__pycache__/
 manager/router.json
 manager/groups.json
 manager/swaps.log
+manager/chat.json
+manager/chat.json.*
+manager/chat-files/
+manager/sampling.json
 manager/*.exe
+manager/temp-service/*.exe
+manager/temp-service/*.dll
 manager/*.exe.*
 manager/*.bak
 manager/*.bak-*

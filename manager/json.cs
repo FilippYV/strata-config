@@ -100,19 +100,35 @@ namespace StrataManager
       return false;
     }
 
-    // metrics history arrays arrive as space-separated strings
+    // metrics history arrives either as a space-separated string or as a JSON array
+    // (the engine's current /metrics returns {"history":{"tok_s":[...],...}})
     public static double[] Numbers(object o)
     {
+      if (o == null) return new double[0];
       string s = o as string;
-      if (s == null) return new double[0];
-      string[] parts = s.Split(new char[] { ' ', '\n', '\r', '\t', ',' },
-        StringSplitOptions.RemoveEmptyEntries);
-      List<double> r = new List<double>();
-      foreach (string p in parts) {
-        double v;
-        if (double.TryParse(p, NumberStyles.Any, CultureInfo.InvariantCulture, out v)) r.Add(v);
+      if (s != null) {
+        string[] parts = s.Split(new char[] { ' ', '\n', '\r', '\t', ',' },
+          StringSplitOptions.RemoveEmptyEntries);
+        List<double> r = new List<double>();
+        foreach (string p in parts) {
+          double v;
+          if (double.TryParse(p, NumberStyles.Any, CultureInfo.InvariantCulture, out v)) r.Add(v);
+        }
+        return r.ToArray();
       }
-      return r.ToArray();
+      var arr = o as System.Collections.IEnumerable;
+      if (arr != null) {
+        List<double> res = new List<double>();
+        foreach (object x in arr) {
+          if (x == null) continue;
+          double v;
+          try { v = Convert.ToDouble(x, CultureInfo.InvariantCulture); }
+          catch { continue; }
+          if (!double.IsNaN(v) && !double.IsInfinity(v)) res.Add(v);
+        }
+        return res.ToArray();
+      }
+      return new double[0];
     }
 
     public static double LastNonZero(double[] a)

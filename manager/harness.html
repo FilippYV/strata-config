@@ -36,8 +36,9 @@
   .card{background:var(--card);border:1px solid var(--border);border-radius:12px;padding:14px}
   .controls{display:flex;align-items:flex-end;gap:14px;flex-wrap:wrap}
   .field label{display:block;font-size:11px;letter-spacing:.08em;text-transform:uppercase;color:var(--muted);margin-bottom:5px}
-  .field select{background:#14141d;border:1px solid var(--border);color:var(--fg);border-radius:8px;
+  .field select,.field input{background:#14141d;border:1px solid var(--border);color:var(--fg);border-radius:8px;
                 padding:8px 10px;font-size:13px;min-width:240px}
+  .field input{width:260px;font-family:Consolas,"Cascadia Mono",monospace;font-size:12.5px}
   .hint{font-size:11.5px;color:var(--muted);margin-top:6px}
   .sec{display:flex;align-items:center;gap:10px;margin:18px 4px 8px;flex-wrap:wrap}
   .sec h2{font-size:14px;margin:0;letter-spacing:.02em}
@@ -93,8 +94,14 @@
         <label for="groupSel">Группа моделей</label>
         <select id="groupSel"></select>
       </div>
+      <div class="field">
+        <label for="hostInput">IP / хост для конфигов</label>
+        <input id="hostInput" type="text" placeholder="например 100.112.148.4 (пусто = localhost)"
+               autocomplete="off" spellcheck="false">
+      </div>
       <div class="hint" id="groupMeta" style="margin-bottom:8px">загрузка…</div>
     </div>
+    <div class="hint" id="baseUrlHint" style="margin-top:8px">baseURL: —</div>
     <div class="hint">
       Страница собирает два независимых блока из текущих <code class="inline">router.json</code> и
       <code class="inline">groups.json</code> менеджера: готовый провайдер <code class="inline">strata_engine</code>
@@ -158,6 +165,9 @@ try { KEY = localStorage.getItem("strata_key") || ""; } catch(e) { KEY = ""; }
 var DATA = null;
 var GROUP = "";
 var GROUP_KEY = "strata_harness_group";
+var HOST = "";
+var HOST_KEY = "strata_harness_host";
+try { HOST = localStorage.getItem(HOST_KEY) || ""; } catch(e) { HOST = ""; }
 // id -> true/false for the selected group; reset to "all ticked" when the group changes
 var SELECTED = {};
 
@@ -298,10 +308,13 @@ function render(){
   var name = group.name || GROUP;
   var all = groupModels();
   var ids = selectedIds();
-  var json = HarnessView.buildProviderJson(DATA, name, ids);
-  var instr = HarnessView.buildInstructions(DATA, name, ids);
+  var json = HarnessView.buildProviderJson(DATA, name, ids, HOST);
+  var instr = HarnessView.buildInstructions(DATA, name, ids, HOST);
   document.getElementById("jsonOut").textContent = json;
   document.getElementById("instrOut").textContent = instr;
+  document.getElementById("baseUrlHint").textContent =
+    "baseURL во всех конфигах: " + HarnessView.baseUrl(DATA, HOST) +
+    (HOST ? "  (свой адрес: " + HOST + ")" : "  (по умолчанию; впиши IP, чтобы подставить его во все конфиги)");
   var ctx = "выбрано " + ids.length + " из " + all.length + " · группа «" + (name || "—") + "»";
   document.getElementById("groupMeta").textContent = "в группе: " + all.length + " · группа «" + (name || "—") + "»";
   document.getElementById("pickCount").textContent = "выбрано " + ids.length + " из " + all.length;
@@ -384,7 +397,16 @@ function copyBlock(id, btnId){
   }).catch(function(){ toast("браузер не дал скопировать — выдели текст вручную"); });
 }
 
+function onHostInput(){
+  HOST = document.getElementById("hostInput").value.trim();
+  try { localStorage.setItem(HOST_KEY, HOST); } catch(e) {}
+  render();
+  document.getElementById("updated").textContent = new Date().toLocaleTimeString();
+}
+
 document.getElementById("groupSel").addEventListener("change", onGroupChange);
+document.getElementById("hostInput").value = HOST;
+document.getElementById("hostInput").addEventListener("input", onHostInput);
 load();
 </script>
 </body>
