@@ -36,6 +36,9 @@ namespace StrataManager
     public string ApiKeyFile = @"G:\strata\api-key.txt";
     public string WorkDir = @"G:\strata";
     public int SwapTimeoutSeconds = 120;
+    // how long a model request may wait in the FIFO queue behind other requests;
+    // the load timeout above starts only when its job actually begins loading
+    public int QueueTimeoutSeconds = 300;
     // forwarded model requests: a big-context prefill can take many minutes, so the
     // proxy must not use a fixed 300 s timeout
     public int ForwardTimeoutSeconds = 900;
@@ -99,6 +102,7 @@ namespace StrataManager
       c.ApiKeyFile = Json.Str(d, "api_key_file", c.ApiKeyFile);
       c.WorkDir = Json.Str(d, "work_dir", c.WorkDir);
       c.SwapTimeoutSeconds = Json.Int(d, "swap_timeout_s", c.SwapTimeoutSeconds);
+      c.QueueTimeoutSeconds = Json.Int(d, "queue_timeout_s", c.QueueTimeoutSeconds);
       c.ForwardTimeoutSeconds = Json.Int(d, "forward_timeout_s", c.ForwardTimeoutSeconds);
       c.StartReadyTimeoutSeconds = Json.Int(d, "start_ready_timeout_s", c.StartReadyTimeoutSeconds);
       c.StatusPollMs = Json.Int(d, "status_poll_ms", c.StatusPollMs);
@@ -150,6 +154,7 @@ namespace StrataManager
       d["api_key_file"] = c.ApiKeyFile;
       d["work_dir"] = c.WorkDir;
       d["swap_timeout_s"] = c.SwapTimeoutSeconds;
+      d["queue_timeout_s"] = c.QueueTimeoutSeconds;
       d["forward_timeout_s"] = c.ForwardTimeoutSeconds;
       d["start_ready_timeout_s"] = c.StartReadyTimeoutSeconds;
       d["status_poll_ms"] = c.StatusPollMs;

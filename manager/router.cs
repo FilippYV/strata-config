@@ -88,6 +88,7 @@ namespace StrataManager
         // the request stays in flight until Forward returns: a big-context prefill can
         // outlast idle_minutes, and a stop under it kills the answer
         BeginRequest();
+        bool holding = false;
         try {
           byte[] body = ctx.Request.HttpMethod == "POST" ? ReadBody(ctx.Request.InputStream) : null;
           string reqModel = ExtractModel(body);
@@ -100,23 +101,45 @@ namespace StrataManager
           }
           SelectedId = spec.Id;
           ProbeResult p = ProbeNow();
-          // a freshly started engine is cold: the first model request pays for reading the
-          // experts it needs, so run one short chat before forwarding this one (the wait is
-          // the same work the caller's prompt would do first, just off its critical path)
-          if (IsLoaded(p, spec)) { EnsureWarm(spec.Canonical); Forward(ctx, spec.Canonical, body); return; }
-          LogLine("request model=" + (reqModel ?? "(none)") + " -> " + spec.Preset + " from " + from + ": switching");
-          if (!WaitCanonical(spec, Cfg.SwapTimeoutSeconds * 1000)) {
-            p = ProbeNow();
-            if (IsLoaded(p, spec)) { EnsureWarm(spec.Canonical); Forward(ctx, spec.Canonical, body); return; }
-            LogLine("request " + spec.Preset + " from " + from + ": swap timeout");
-            ctx.Response.Headers["Retry-After"] = "10";
-            WriteJson(ctx, 503, "{\"error\":{\"code\":\"swap_timeout\",\"message\":\"model switch is still loading\"}}");
+          // fast path: already loaded, nothing queued and no transition in progress
+          // (TryReserveDirect counts this request as forwarding so no switch can race it)
+          if (TryReserveDirect(p, spec)) {
+            holding = true;
+            EnsureWarm(spec.Canonical);
+            Forward(ctx, spec.Canonical, body);
             return;
           }
+          LogLine("request model=" + (reqModel ?? "(none)") + " -> " + spec.Preset + " from " + from + ": switching");
+          WaitResult wr = WaitForModel(spec, Cfg.QueueTimeoutSeconds * 1000, Cfg.SwapTimeoutSeconds * 1000);
+          if (wr.Status != WaitStatus.Ready) {
+            if (wr.Status == WaitStatus.QueueTimeout) {
+              LogLine("queue timeout for " + spec.Preset + " after " + wr.Seconds + "s");
+              ctx.Response.Headers["Retry-After"] = "5";
+              WriteJson(ctx, 503, "{\"error\":{\"code\":\"busy\",\"message\":\"model queue wait exceeded " +
+                Cfg.QueueTimeoutSeconds + " s\"}}");
+            } else if (wr.Status == WaitStatus.LoadTimeout) {
+              LogLine("switch did not finish for " + spec.Preset + " after " + wr.Seconds + "s");
+              ctx.Response.Headers["Retry-After"] = "10";
+              WriteJson(ctx, 503, "{\"error\":{\"code\":\"swap_timeout\",\"message\":\"model switch is still loading\"}}");
+            } else if (wr.Status == WaitStatus.Failed) {
+              LogLine("switch failed for " + spec.Preset + ": " + wr.Error);
+              ctx.Response.Headers["Retry-After"] = "10";
+              WriteJson(ctx, 503, "{\"error\":{\"code\":\"swap_timeout\",\"message\":\"" +
+                Escape("model failed to load: " + wr.Error) + "\"}}");
+            } else {
+              ctx.Response.Headers["Retry-After"] = "10";
+              WriteJson(ctx, 503, "{\"error\":{\"code\":\"swap_timeout\",\"message\":\"model switch cancelled\"}}");
+            }
+            return;
+          }
+          holding = true;
           EnsureWarm(spec.Canonical);
           Forward(ctx, spec.Canonical, body);
           return;
-        } finally { EndRequest(); }
+        } finally {
+          if (holding) EndForward();
+          EndRequest();
+        }
       }
 
       WriteJson(ctx, 404, "{\"error\":{\"code\":\"not_found\"}}");
@@ -180,12 +203,14 @@ namespace StrataManager
       if (path == "/manager/warmup") {
         // manual warm-up of the loaded engine (the first model request does this by
         // itself after a load); it may take a minute on a cold expert cache, so answer
-        // at once and let the pool thread finish it
+        // at once and let the pool thread finish it. Reserve the engine while warming
+        // so the worker does not switch models under the warm-up request.
         string canon = Snapshot().LoadedCanonical;
         if (string.IsNullOrEmpty(canon)) { WriteJson(ctx, 409, "{\"ok\":false,\"error\":\"engine not loaded\"}"); return; }
+        if (!TryReserveWarmup(canon)) { WriteJson(ctx, 409, "{\"ok\":false,\"error\":\"engine is switching\"}"); return; }
         ThreadPool.QueueUserWorkItem(delegate(object o) {
           BeginRequest();
-          try { EnsureWarm(canon); } catch { } finally { EndRequest(); }
+          try { EnsureWarm(canon); } catch { } finally { EndForward(); EndRequest(); }
         });
         WriteJson(ctx, 202, "{\"ok\":true,\"warmup\":\"" + Escape(canon) + "\"}");
         return;
@@ -640,6 +665,15 @@ namespace StrataManager
       sb.Append(",\"loaded_preset\":\"" + Escape(st.CustomLoaded ? null : st.LoadedDone) + "\"");
       sb.Append(",\"custom\":" + (st.CustomLoaded ? "true" : "false"));
       sb.Append(",\"wanted\":\"" + Escape(st.Wanted ?? "") + "\"");
+      sb.Append(",\"queued\":" + (st.Queued != null ? st.Queued.Count : 0));
+      sb.Append(",\"queue\":[");
+      if (st.Queued != null) {
+        for (int i = 0; i < st.Queued.Count; i++) {
+          if (i > 0) sb.Append(',');
+          sb.Append("\"" + Escape(st.Queued[i]) + "\"");
+        }
+      }
+      sb.Append("]");
       // which preset the worker is loading right now (empty when it is idle): tells a
       // cancelled transition apart from one that is still queued
       sb.Append(",\"active\":\"" + Escape(ActivePreset) + "\"");

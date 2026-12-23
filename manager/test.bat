@@ -37,5 +37,7 @@ node --test "%~dp0tests\integration.test.js"
 if errorlevel 1 exit /b 1
 node --test "%~dp0tests\timeout.test.js"
 if errorlevel 1 exit /b 1
+node --test "%~dp0tests\queue.test.js"
+if errorlevel 1 exit /b 1
 node --test "%~dp0tests\chat.test.js"
 exit /b %errorlevel%

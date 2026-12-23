@@ -807,6 +807,7 @@ namespace StrataManager
       nc.PublicPort = (int)numPublic.Value;
       nc.EnginePort = (int)numEngine.Value;
       nc.SwapTimeoutSeconds = (int)numSwap.Value;
+      nc.QueueTimeoutSeconds = c.QueueTimeoutSeconds;
       nc.StatusPollMs = (int)numStatus.Value;
       nc.MetricsPollMs = (int)numMetrics.Value;
       nc.GpuPollMs = (int)numGpu.Value;

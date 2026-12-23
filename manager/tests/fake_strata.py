@@ -39,20 +39,35 @@ def stop():
     time.sleep(1.0)  # keep the unloading phase observable for the test
 
 
+def arg_value(argv, flag):
+    for i, arg in enumerate(argv):
+        if arg == flag and i + 1 < len(argv):
+            return argv[i + 1]
+        if arg.startswith(flag + "="):
+            return arg[len(flag) + 1:]
+    return ""
+
+
 def launch(argv):
     port = 8081
-    for i, arg in enumerate(argv):
-        if arg == "--port" and i + 1 < len(argv):
-            try:
-                port = int(argv[i + 1])
-            except ValueError:
-                pass
+    try:
+        port = int(arg_value(argv, "--port") or 8081)
+    except ValueError:
+        pass
+    preset = arg_value(argv, "--save-preset") or arg_value(argv, "--preset") or "fake"
     delay_ms = int(os.environ.get("FAKE_STRATA_LAUNCH_DELAY_MS", "2000"))
+    # per-preset delay: FAKE_STRATA_LAUNCH_DELAY_MS_FAKE_A=... overrides the global one
+    key = "FAKE_STRATA_LAUNCH_DELAY_MS_" + preset.upper().replace("-", "_")
+    if os.environ.get(key):
+        try:
+            delay_ms = int(os.environ[key])
+        except ValueError:
+            pass
     if delay_ms > 0:
         time.sleep(delay_ms / 1000.0)
     stop()
     proc = subprocess.Popen(
-        [sys.executable, str(HERE / "fake_engine.py"), str(port)],
+        [sys.executable, str(HERE / "fake_engine.py"), str(port), preset],
         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         creationflags=CREATE_NO_WINDOW,
     )

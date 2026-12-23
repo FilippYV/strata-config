@@ -32,10 +32,11 @@ internal static class ManagerStateTests
     Run("crash keeps a queued switch to another model", CrashKeepsQueuedSwitch);
     Run("unloading transition survives an engine-gone status tick", UnloadingSurvives);
     Run("state JSON reports loading/unloading with seconds", StateJsonReportsPhase);
-    Run("WaitCurrent distinguishes loaded, timeout and superseded", WaitForOutcomes);
-    Run("RequestModel installs the queue synchronously", RequestModelQueuesSynchronously);
-    Run("WaitCanonical stops when superseded", WaitCanonicalStopsWhenSuperseded);
-    Run("RequestCustom yields to a newer request", RequestCustomYields);
+    Run("WaitForModel queue timeout cleans its job", WaitQueueTimeout);
+    Run("waiting request survives a newer request and load timeout", WaitSurvivesLaterRequest);
+    Run("ready job reserves forwarding for its waiters atomically", WaitReadyReserves);
+    Run("RequestModel installs jobs in FIFO order and joins the tail", RequestModelQueuesSynchronously);
+    Run("RequestCustom queues in FIFO order and does not bypass the queue", RequestCustomYields);
     Run("forward timeout config parses and saves", ForwardTimeoutConfig);
     Run("launch JSON becomes a human-readable error", ParseLaunchResultTest);
     Run("catalog uses one snapshot for every model", CatalogOneSnapshot);
@@ -131,6 +132,41 @@ internal static class ManagerStateTests
   private static object Get(Manager m, string name) { return Field(name).GetValue(m); }
   private static void Set(Manager m, string name, object value) { Field(name).SetValue(m, value); }
 
+  private static System.Collections.IList Jobs(Manager m)
+  {
+    return (System.Collections.IList)Get(m, "queue");
+  }
+
+  private static Type JobType()
+  {
+    Type t = typeof(Manager).GetNestedType("Job", BindingFlags.Public | BindingFlags.NonPublic);
+    if (t == null) throw new Exception("missing nested Job type");
+    return t;
+  }
+
+  private static object NewJob(string preset, string state)
+  {
+    Type t = JobType();
+    object job = Activator.CreateInstance(t);
+    t.GetField("Preset").SetValue(job, preset);
+    t.GetField("State").SetValue(job, state);
+    return job;
+  }
+
+  private static object JobGet(object job, string name)
+  {
+    FieldInfo f = JobType().GetField(name, BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance);
+    if (f == null) throw new Exception("missing Job field " + name);
+    return f.GetValue(job);
+  }
+
+  private static void JobSet(object job, string name, object value)
+  {
+    FieldInfo f = JobType().GetField(name, BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance);
+    if (f == null) throw new Exception("missing Job field " + name);
+    f.SetValue(job, value);
+  }
+
   private static void BeginPhase(Manager m, string kind, string preset)
   {
     MethodInfo mi = typeof(Manager).GetMethod("BeginPhaseLocked", BindingFlags.NonPublic | BindingFlags.Instance);
@@ -145,9 +181,16 @@ internal static class ManagerStateTests
     return mi.Invoke(m, args);
   }
 
-  private static string WaitOutcome(Manager m, string preset, int timeoutMs)
+  private static string WaitStatusOf(object result)
   {
-    return Call(m, "WaitCurrent", preset, timeoutMs).ToString();
+    return Convert.ToString(JobLikeField(result, "Status"));
+  }
+
+  private static object JobLikeField(object obj, string name)
+  {
+    FieldInfo f = obj.GetType().GetField(name, BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance);
+    if (f == null) throw new Exception("missing field " + name + " on " + obj.GetType().Name);
+    return f.GetValue(obj);
   }
 
   // regression: at startup `launch --status` still says "nothing running" while the
@@ -156,13 +199,13 @@ internal static class ManagerStateTests
   private static void QueuedRequestSurvives()
   {
     Manager m = NewManager();
-    Set(m, "wanted", "qwen4-ud-q8-512k");
+    Jobs(m).Add(NewJob("qwen4-ud-q8-512k", "queued"));
     Set(m, "loadedDone", null);
-    Set(m, "active", null);
+    Set(m, "activeJob", null);
 
     m.NoteEngineGone();
 
-    Assert(Convert.ToString(Get(m, "wanted")) == "qwen4-ud-q8-512k",
+    Assert(Jobs(m).Count == 1 && (string)JobGet(Jobs(m)[0], "Preset") == "qwen4-ud-q8-512k",
       "queued request was dropped by the status tick");
     Assert(m.Phase == "", "idle status tick must not invent a transition");
   }
@@ -170,41 +213,41 @@ internal static class ManagerStateTests
   private static void LoadingSurvives()
   {
     Manager m = NewManager();
-    Set(m, "wanted", "qwen4-ud-q8-512k");
+    object job = NewJob("qwen4-ud-q8-512k", "loading");
+    Jobs(m).Add(job);
+    Set(m, "activeJob", job);
     Set(m, "active", "qwen4-ud-q8-512k");
     BeginPhase(m, "loading", "qwen4-ud-q8-512k");
 
     m.NoteEngineGone();
 
-    Assert(Convert.ToString(Get(m, "wanted")) == "qwen4-ud-q8-512k",
-      "loading request was dropped by the status tick");
-    Assert(Convert.ToString(Get(m, "active")) == "qwen4-ud-q8-512k",
-      "worker transition was dropped by the status tick");
+    Assert(Jobs(m).Count == 1, "loading request was dropped by the status tick");
+    Assert(ReferenceEquals(Get(m, "activeJob"), job), "worker transition was dropped by the status tick");
+    Assert(Convert.ToString(Get(m, "active")) == "qwen4-ud-q8-512k", "active preset was cleared");
     Assert(m.Phase == "loading", "loading phase was cleared by the status tick");
   }
 
   private static void LoadedCrashClears()
   {
     Manager m = NewManager();
-    Set(m, "wanted", "qwen4-ud-q8-512k");
     Set(m, "loadedDone", "qwen4-ud-q8-512k");
 
     m.NoteEngineGone();
 
     Assert(Get(m, "loadedDone") == null, "crashed model is still reported loaded");
-    Assert(Get(m, "wanted") == null, "stale request for the crashed model would reload it in a loop");
+    Assert(Jobs(m).Count == 0, "crash must not invent a request");
   }
 
   private static void CrashKeepsQueuedSwitch()
   {
     Manager m = NewManager();
-    Set(m, "wanted", "1080ti-gyro-s-k8v4-256k");
+    Jobs(m).Add(NewJob("1080ti-gyro-s-k8v4-256k", "queued"));
     Set(m, "loadedDone", "qwen4-ud-q8-512k");
 
     m.NoteEngineGone();
 
     Assert(Get(m, "loadedDone") == null, "crashed model is still reported loaded");
-    Assert(Convert.ToString(Get(m, "wanted")) == "1080ti-gyro-s-k8v4-256k",
+    Assert(Jobs(m).Count == 1 && (string)JobGet(Jobs(m)[0], "Preset") == "1080ti-gyro-s-k8v4-256k",
       "a queued switch to another model must stay queued");
   }
 
@@ -631,50 +674,98 @@ internal static class ManagerStateTests
     }
   }
 
-  private static void WaitForOutcomes()
+  private static void WaitQueueTimeout()
   {
     Manager m = NewManager();
-    Set(m, "loadedDone", "qwen4-ud-q8-512k");
-    Set(m, "wanted", "qwen4-ud-q8-512k");
-    Assert(WaitOutcome(m, "qwen4-ud-q8-512k", 100) == "Loaded", "an already loaded preset must report Loaded");
-
-    Set(m, "loadedDone", null);
-    Set(m, "wanted", "qwen4-ud-q8-512k");
-    Assert(WaitOutcome(m, "qwen4-ud-q8-512k", 120) == "Timeout", "a real timeout must report Timeout");
-
-    object gate = Get(m, "gate");
-    Set(m, "wanted", "qwen4-ud-q8-512k");
-    Thread publisher = new Thread(delegate() {
-      Thread.Sleep(40);
-      lock (gate) {
-        Set(m, "wanted", "1080ti-gyro-s-k8v4-256k");
-        Monitor.PulseAll(gate);
-      }
-    });
-    publisher.IsBackground = true;
-    publisher.Start();
-    string outcome = WaitOutcome(m, "qwen4-ud-q8-512k", 5000);
-    publisher.Join(2000);
-    Assert(outcome == "Superseded", "a newer request must report Superseded, got " + outcome);
+    Spec q = m.Find("qwen4-ud-q8-512k");
+    object r = Call(m, "WaitForModel", q, 80, 5000);
+    Assert(WaitStatusOf(r) == "QueueTimeout", "expected QueueTimeout, got " + WaitStatusOf(r));
+    Assert(Jobs(m).Count == 0, "a queue timeout with no waiters left must drop the queued job");
   }
 
-  // regression: RequestModel used to set wanted inside the waiter thread, so the
-  // scheduler, not the call order, decided which request won.
+  private static void WaitSurvivesLaterRequest()
+  {
+    Manager m = NewManager();
+    Spec q = m.Find("qwen4-ud-q8-512k");
+    object gate = Get(m, "gate");
+    object result = null;
+    Thread waiter = new Thread(delegate() {
+      try { result = Call(m, "WaitForModel", q, 5000, 250); } catch { result = null; }
+    });
+    waiter.IsBackground = true;
+    waiter.Start();
+    Thread.Sleep(150);
+    Assert(Jobs(m).Count == 1, "first request did not enqueue a job");
+    m.RequestModel("1080ti-gyro-s-k8v4-256k");
+    Assert(Jobs(m).Count == 2, "a request for another model must queue, not replace the first one");
+    lock (gate) {
+      object job = Jobs(m)[0];
+      JobSet(job, "State", "loading");
+      JobSet(job, "LoadStartedAt", (DateTime?)DateTime.UtcNow);
+      Monitor.PulseAll(gate);
+    }
+    waiter.Join(3000);
+    Assert(!waiter.IsAlive, "waiter stuck");
+    Assert(result != null && WaitStatusOf(result) == "LoadTimeout",
+      "the later request must not cancel the first waiter; expected LoadTimeout, got " +
+      (result == null ? "null" : WaitStatusOf(result)));
+    Assert(Jobs(m).Count == 2 && (string)JobGet(Jobs(m)[0], "Preset") == "qwen4-ud-q8-512k",
+      "FIFO order changed after a later request");
+    m.CancelRequest();
+  }
+
+  private static void WaitReadyReserves()
+  {
+    Manager m = NewManager();
+    Spec q = m.Find("qwen4-ud-q8-512k");
+    object gate = Get(m, "gate");
+    object result = null;
+    Thread waiter = new Thread(delegate() {
+      try { result = Call(m, "WaitForModel", q, 5000, 5000); } catch { result = null; }
+    });
+    waiter.IsBackground = true;
+    waiter.Start();
+    Thread.Sleep(150);
+    Assert(Jobs(m).Count == 1, "job was not enqueued");
+    lock (gate) {
+      object job = Jobs(m)[0];
+      Jobs(m).Remove(job);
+      Call(m, "FinishActiveJobLocked", job, true, "");
+    }
+    waiter.Join(3000);
+    Assert(result != null && WaitStatusOf(result) == "Ready",
+      "expected Ready, got " + (result == null ? "null" : WaitStatusOf(result)));
+    Assert(Convert.ToInt32(Get(m, "forwarding")) == 1,
+      "a ready job must reserve forwarding for its waiter atomically");
+    m.EndForward();
+    Assert(Convert.ToInt32(Get(m, "forwarding")) == 0, "EndForward did not release the reservation");
+  }
+
+  // regression: RequestModel used to install a single `wanted` string, so a second
+  // request overwrote the first (last-request-wins). Jobs are now FIFO; same-preset
+  // requests join the tail only.
   private static void RequestModelQueuesSynchronously()
   {
     Manager m = NewManager();
     m.RequestModel("qwen4-ud-q8-512k");
-    Assert(Convert.ToString(Get(m, "wanted")) == "qwen4-ud-q8-512k",
-      "first request was not queued synchronously: " + Convert.ToString(Get(m, "wanted")));
+    Assert(Jobs(m).Count == 1 && (string)JobGet(Jobs(m)[0], "Preset") == "qwen4-ud-q8-512k",
+      "first request was not queued synchronously");
     m.RequestModel("1080ti-gyro-s-k8v4-256k");
-    Assert(Convert.ToString(Get(m, "wanted")) == "1080ti-gyro-s-k8v4-256k",
-      "second request did not win synchronously: " + Convert.ToString(Get(m, "wanted")));
-    m.CancelRequest();
+    Assert(Jobs(m).Count == 2, "second request did not get its own queue entry");
+    Assert((string)JobGet(Jobs(m)[0], "Preset") == "qwen4-ud-q8-512k"
+      && (string)JobGet(Jobs(m)[1], "Preset") == "1080ti-gyro-s-k8v4-256k",
+      "FIFO order is wrong");
+    m.RequestModel("qwen4-ud-q8-512k");
+    Assert(Jobs(m).Count == 3, "a request for a model ahead of another job must queue behind it");
+    m.RequestModel("qwen4-ud-q8-512k");
+    Assert(Jobs(m).Count == 3, "same-preset request must join the tail job");
+    Assert(m.CancelRequest(), "cancel must report queued work");
+    Assert(Jobs(m).Count == 0, "cancel did not clear the queue");
+    Assert(!m.CancelRequest(), "cancelling an empty queue must report false");
   }
 
-  // regression: RequestCustom used to claim active/phase inside its thread before
-  // taking swapGate. A newer request could then be ignored, and the custom thread
-  // still ran Eng.Start. Hold swapGate, supersede the card, then release it.
+  // custom launches now live in the same FIFO queue as normal requests: they are
+  // queued synchronously and never bypass jobs already waiting.
   private static void RequestCustomYields()
   {
     Manager m = NewManager();
@@ -686,51 +777,19 @@ internal static class ManagerStateTests
     Monitor.Enter(swapGate);
     try {
       m.RequestCustom(c);
-      Assert(Convert.ToString(Get(m, "wanted")) == "custom-test",
+      Assert(Jobs(m).Count == 1 && (string)JobGet(Jobs(m)[0], "Preset") == "custom-test",
         "custom card was not queued synchronously");
+      Assert((bool)JobGet(Jobs(m)[0], "Custom"), "custom job flag is missing");
       m.RequestModel("qwen4-ud-q8-512k");
-      Assert(Convert.ToString(Get(m, "wanted")) == "qwen4-ud-q8-512k",
-        "newer request did not win");
-      Assert(Get(m, "active") == null, "custom card claimed active before swapGate");
-      Assert(m.Phase == "", "custom card claimed phase before swapGate");
+      Assert(Jobs(m).Count == 2, "model request must queue behind the custom card");
+      Assert((string)JobGet(Jobs(m)[0], "Preset") == "custom-test"
+        && (string)JobGet(Jobs(m)[1], "Preset") == "qwen4-ud-q8-512k",
+        "FIFO order broken");
+      Assert(Get(m, "active") == null, "queued cards must not claim active before the worker");
+      Assert(m.Phase == "", "queued cards must not claim phase before the worker");
     } finally {
       Monitor.Exit(swapGate);
     }
-    Thread.Sleep(400);
-    Assert(Convert.ToString(Get(m, "wanted")) == "qwen4-ud-q8-512k",
-      "custom card stole the queue after release");
-    Assert(m.Phase == "", "custom card left a stale phase");
     m.CancelRequest();
-  }
-
-  // regression: WaitCanonical used to call WaitFor() again after Superseded, which
-  // set wanted back to the old preset every ~2 s and stole the queue from a newer request.
-  private static void WaitCanonicalStopsWhenSuperseded()
-  {
-    Manager m = NewManager();
-    // a closed loopback port: ProbeNow() sees no engine and the wait stays active
-    TcpListener scratch = new TcpListener(IPAddress.Loopback, 0);
-    scratch.Start();
-    int port = ((IPEndPoint)scratch.LocalEndpoint).Port;
-    scratch.Stop();
-    m.Cfg.PublicPort = port;
-
-    Spec a = m.Find("qwen4-ud-q8-512k");
-    bool? result = null;
-    Thread waiter = new Thread(delegate() {
-      try { result = (bool)Call(m, "WaitCanonical", a, 6000); }
-      catch { result = null; }
-    });
-    waiter.IsBackground = true;
-    waiter.Start();
-    Thread.Sleep(300);
-    m.RequestModel("1080ti-gyro-s-k8v4-256k");
-    Thread.Sleep(1800); // old code would have re-queued A by now
-    Assert(Convert.ToString(Get(m, "wanted")) == "1080ti-gyro-s-k8v4-256k",
-      "superseded request re-queued itself: wanted=" + Convert.ToString(Get(m, "wanted")));
-    m.CancelRequest();
-    waiter.Join(4000);
-    Assert(result.HasValue && result.Value == false,
-      "WaitCanonical must return false after Superseded");
   }
 }

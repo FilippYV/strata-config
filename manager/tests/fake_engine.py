@@ -10,8 +10,28 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 PORT = int(sys.argv[1])
-MODEL = "fake-model"
+PRESET = sys.argv[2] if len(sys.argv) > 2 else "fake"
+if PRESET == "fake":
+    MODEL = "fake-model"
+elif PRESET.startswith("fake-"):
+    MODEL = "fake-model-" + PRESET[len("fake-"):]
+else:
+    MODEL = PRESET
 DELAY_MS = int(os.environ.get("FAKE_ENGINE_DELAY_MS", "0"))
+REQUESTS_LOG = os.environ.get("FAKE_ENGINE_REQUESTS", "")
+
+
+def record(event, req_model="", delay_ms=0):
+    if not REQUESTS_LOG:
+        return
+    try:
+        with open(REQUESTS_LOG, "a", encoding="utf-8") as fh:
+            fh.write(json.dumps({
+                "event": event, "engine_model": MODEL, "req_model": req_model,
+                "delay_ms": delay_ms, "ts": time.time(),
+            }) + "\n")
+    except OSError:
+        pass
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -33,7 +53,7 @@ class Handler(BaseHTTPRequestHandler):
                 "data": [{
                     "id": MODEL,
                     "object": "model",
-                    "meta": {"n_ctx": 1024, "preset": "fake"},
+                    "meta": {"n_ctx": 1024, "preset": PRESET},
                     "status": {"value": "loaded"},
                     "architecture": {"input_modalities": ["text"]},
                 }],
@@ -57,10 +77,22 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         length = int(self.headers.get("Content-Length") or 0)
-        self.rfile.read(length)
-        if DELAY_MS > 0:
-            time.sleep(DELAY_MS / 1000.0)
-        self._send({"ok": True})
+        raw = self.rfile.read(length) if length > 0 else b""
+        req_model = ""
+        delay_ms = DELAY_MS
+        try:
+            body = json.loads(raw.decode("utf-8")) if raw else {}
+            if isinstance(body, dict):
+                req_model = str(body.get("model", ""))
+                if isinstance(body.get("delay_ms"), (int, float)):
+                    delay_ms = int(body["delay_ms"])
+        except Exception:
+            pass
+        record("start", req_model, delay_ms)
+        if delay_ms > 0:
+            time.sleep(delay_ms / 1000.0)
+        record("end", req_model, delay_ms)
+        self._send({"ok": True, "engine_model": MODEL, "req_model": req_model})
 
 
 if __name__ == "__main__":

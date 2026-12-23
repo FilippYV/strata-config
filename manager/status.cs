@@ -144,12 +144,13 @@ namespace StrataManager
         lock (gate) {
           // an idle engine adopted by canonical fallback may name the twin card
           // (V100 vs 1080 Ti): the running launch profile name corrects it once
-          if (runningPreset.Length > 0 && !customLoaded && wanted == null && active == null) {
+          bool idle = activeJob == null && !stopPending && queue.Count == 0;
+          if (runningPreset.Length > 0 && !customLoaded && idle) {
             Spec rs = FindByPreset(runningPreset);
             if (rs != null && Serves(p, rs) && !string.Equals(loadedDone, rs.Preset, StringComparison.OrdinalIgnoreCase))
               loadedDone = rs.Preset;
           }
-          if (loadedDone == null && !customLoaded) loadedDone = PresetForProbe(p);
+          if (loadedDone == null && !customLoaded && idle) loadedDone = PresetForProbe(p);
           Monitor.PulseAll(gate);
         }
       }
@@ -261,26 +262,18 @@ namespace StrataManager
 
     // The status CLI reports what it last wrote, not what the worker is doing right
     // now: right after a launch it still says "nothing running" while the engine is
-    // being started. Clearing `wanted`/`active` here aborted that request after ~8 s
-    // (the old "switch did not finish" right after startup) and made a 90 s load look
-    // like a dead swap. Only a transition that is really idle may drop the loaded
-    // model; `wanted`/`active` belong to the worker and the stop path.
+    // being started. Only a transition that is really idle may drop the loaded model;
+    // the queue and the active transition belong to the worker and the stop path.
     internal void NoteEngineGone()
     {
       lock (gate) {
-        if (phase.Length > 0 || active != null || stopPending) return;
-        string was = loadedDone;
+        if (phase.Length > 0 || activeJob != null || stopPending) return;
         loadedDone = null;
         loadedCanonical = null;
         loadedCtx = 0;
         loadedImage = false;
         customLoaded = false;
-        // drop a request for the model that just vanished (otherwise the worker
-        // would reload it in a loop); a request for another model — or a request
-        // queued before the first start — stays queued
-        if (wanted != null && was != null && wanted == was) wanted = null;
-        active = null;
-        forceStop = false;      // otherwise the next worker run stops the engine by itself
+        // keep queued jobs: the worker reloads their model after a crash/restart
         errLine = "";
         Monitor.PulseAll(gate);
       }

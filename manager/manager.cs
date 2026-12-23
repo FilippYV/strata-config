@@ -26,11 +26,31 @@ namespace StrataManager
     // idle eviction, /manager/stop) so only one runs at a time
     private readonly object swapGate = new object();
 
-    // the preset the worker is actively loading (null while it waits for a request):
-    // a stop must not drop `wanted` while this transition runs, otherwise the worker
-    // finishes an orphan load and re-arms the stale state (see StopEngineLocked)
+    // the preset the worker is actively loading (null while it waits for a request)
     private string active;
-    private string wanted;
+
+    // FIFO model/launch queue. Every request installs or joins a job synchronously
+    // under `gate`; the worker claims the head only when forwarding == 0, so an
+    // active stream is never stopped under its client. There is no last-request-wins:
+    // a request waits for its turn instead of overwriting a newer/older one.
+    internal sealed class Job
+    {
+      public string Preset;
+      public bool Force;        // RestartEngine/RestartModel: reload even if loaded
+      public bool Custom;       // launch card from the editor (Spec is not in router)
+      public bool SavedPreset;  // custom card carrying --save-preset
+      public Spec Spec;
+      public string State = "queued"; // queued, loading, ready, failed, cancelled
+      public DateTime EnqueuedAt = DateTime.UtcNow;
+      public DateTime? LoadStartedAt;
+      public string Error = "";
+      public int Waiters;
+      public bool CancelRequested;
+      public bool WaitLogged;
+    }
+    private readonly List<Job> queue = new List<Job>();
+    private Job activeJob;
+
     // engine transition shown by the UI: "" (idle), "loading" or "unloading".
     // `active` stays the worker's loading preset; the stop path keeps its own preset
     // because loadedDone is only cleared when the CLI has actually stopped the engine.
@@ -45,14 +65,7 @@ namespace StrataManager
     private string loadedCanonical;
     private int loadedCtx;
     private bool loadedImage;
-    // the next worker transition must stop the engine first even when it already
-    // serves the requested canonical id (set by RestartEngine/RestartModel)
-    private bool forceStop;
-
     private bool stopping;
-    // monotonically increasing request counter: lets RequestCustom tell whether a
-    // queued model request is still the current one (see the wanted == preset check)
-    private long requestSeq;
     // set while the engine serves an unsaved custom launch card: the preset name is
     // not registered anywhere, so it must never satisfy a WaitFor() for a real model
     private bool customLoaded;
@@ -77,6 +90,11 @@ namespace StrataManager
     // idle eviction must not stop the engine under them, and the idle countdown starts
     // when the last one finishes, not when it arrived
     private int inFlight;
+    // requests actually reserved on the engine (including warm-up and requests whose
+    // job just became ready, reserved atomically by the worker): the worker waits for
+    // this to reach 0 before switching models, so waiting requests do not block a swap
+    // while active streams are never torn down under a client
+    private int forwarding;
 
     private bool idleEnabled;
     private int idleMinutes;
@@ -198,19 +216,27 @@ namespace StrataManager
     {
       ProbeResult p = Eng.Probe(RouterBound ? Cfg.EnginePort : Cfg.PublicPort);
       if (p != null && p.Loaded) {
+        // the worker owns loadedDone while it is loading/restarting: a probe of the
+        // old or half-started engine must not mark another preset as loaded
+        string guessed = null;
+        lock (gate) {
+          if (loadedDone == null && !customLoaded && activeJob == null && !stopPending)
+            guessed = PresetForProbe(p);
+        }
         lock (gate) {
           loadedCanonical = p.Id;
           loadedCtx = p.Context;
           loadedImage = p.Image;
           // a custom card owns the engine: its unsaved preset must not be replaced by
           // whatever model happens to share this canonical id
-          if (loadedDone == null && !customLoaded) loadedDone = PresetForProbe(p);
+          if (guessed != null) loadedDone = guessed;
         }
       } else if (p != null) {
         // the process is alive but reports loaded:false: never keep painting the
-        // previous model as running while the worker is about to replace it
+        // previous model as running while the worker is about to replace it. While a
+        // load is in progress the worker owns loadedDone/loadedCanonical.
         lock (gate) {
-          if (loadedDone != null || loadedCanonical != null) {
+          if (activeJob == null && !stopPending && (loadedDone != null || loadedCanonical != null)) {
             loadedDone = null;
             loadedCanonical = null;
             loadedCtx = 0;
@@ -311,29 +337,126 @@ namespace StrataManager
       return null;
     }
 
-    // waits until the engine serves this spec's canonical id and context, regardless of which preset won the queue.
-    // A newer request owns the queue: this wait must return false instead of calling
-    // WaitFor() again (that used to set `wanted` back every couple of seconds).
-    private bool WaitCanonical(Spec spec, int timeoutMs)
+    // installs/joins a job in the FIFO queue and waits for its outcome. The waiter
+    // never owns `wanted`: another request arriving meanwhile is queued behind or
+    // ahead of it, it does not cancel this job. The load timeout starts only when
+    // the worker claims the job (LoadStartedAt), not when the request arrived.
+    private WaitResult WaitForModel(Spec spec, int queueTimeoutMs, int loadTimeoutMs)
     {
-      RequestModel(spec.Id);
-      // wrap-safe elapsed arithmetic: TickCount flips sign after ~24.9 days
-      int start = Environment.TickCount;
-      while (true) {
-        ProbeResult p = ProbeNow();
-        if (IsLoaded(p, spec)) return true;
-        int rem = timeoutMs - unchecked(Environment.TickCount - start);
-        if (rem <= 0) return false;
-        WaitOutcome o = WaitCurrent(spec.Preset, Math.Min(rem, 2000));
-        if (o == WaitOutcome.Superseded) return false;
-        // Loaded but the probe has not seen the catalog yet: do not spin
-        if (o == WaitOutcome.Loaded) Thread.Sleep(100);
+      WaitResult res = new WaitResult();
+      lock (gate) {
+        if (stopping || stopPending) { res.Status = WaitStatus.Cancelled; return res; }
+        DateTime enq = DateTime.UtcNow;
+        Job job = JoinableJobLocked(spec.Preset, true);
+        if (job == null) {
+          job = new Job();
+          job.Preset = spec.Preset;
+          queue.Add(job);
+          if (queue.Count > 1) LogLine("queued " + spec.Preset + " pos=" + (queue.Count - 1));
+        }
+        job.Waiters++;
+        Monitor.PulseAll(gate);
+        while (true) {
+          if (job.State == "ready") { res.Status = WaitStatus.Ready; return res; }
+          if (job.State == "failed") {
+            job.Waiters = Math.Max(0, job.Waiters - 1);
+            res.Status = WaitStatus.Failed;
+            res.Error = job.Error ?? "";
+            return res;
+          }
+          if (job.State == "cancelled" || IsJobCancelledLocked(job)) {
+            job.Waiters = Math.Max(0, job.Waiters - 1);
+            res.Status = WaitStatus.Cancelled;
+            return res;
+          }
+          DateTime now = DateTime.UtcNow;
+          int waitMs;
+          if (job.LoadStartedAt.HasValue) {
+            double elapsed = (now - job.LoadStartedAt.Value).TotalMilliseconds;
+            if (loadTimeoutMs > 0 && elapsed >= loadTimeoutMs) {
+              job.Waiters = Math.Max(0, job.Waiters - 1);
+              res.Status = WaitStatus.LoadTimeout;
+              res.Seconds = (int)(elapsed / 1000.0);
+              Monitor.PulseAll(gate);
+              return res;
+            }
+            waitMs = loadTimeoutMs > 0 ? (int)Math.Min(Math.Max(10, loadTimeoutMs - elapsed), 1000) : 1000;
+          } else {
+            double elapsed = (now - enq).TotalMilliseconds;
+            if (queueTimeoutMs > 0 && elapsed >= queueTimeoutMs) {
+              job.Waiters = Math.Max(0, job.Waiters - 1);
+              if (job.Waiters == 0 && queue.Remove(job)) {
+                job.State = "cancelled";
+                job.Error = "queue timeout";
+              }
+              res.Status = WaitStatus.QueueTimeout;
+              res.Seconds = (int)(elapsed / 1000.0);
+              Monitor.PulseAll(gate);
+              return res;
+            }
+            waitMs = queueTimeoutMs > 0 ? (int)Math.Min(Math.Max(10, queueTimeoutMs - elapsed), 1000) : 1000;
+          }
+          Monitor.Wait(gate, Math.Max(10, waitMs));
+        }
+      }
+    }
+
+    // a request joins the tail job only when it is the same preset and nothing else
+    // is waiting behind it; requests for a different model keep FIFO order and cannot
+    // starve an already queued job. A loading job can be joined only while it is the
+    // sole job (nothing queued behind it).
+    private Job JoinableJobLocked(string preset, bool allowActive)
+    {
+      if (queue.Count > 0) {
+        Job last = queue[queue.Count - 1];
+        if (!last.Custom && string.Equals(last.Preset, preset, StringComparison.OrdinalIgnoreCase)) return last;
+        return null;
+      }
+      if (allowActive && activeJob != null && !activeJob.Custom && activeJob.State == "loading"
+          && string.Equals(activeJob.Preset, preset, StringComparison.OrdinalIgnoreCase))
+        return activeJob;
+      return null;
+    }
+
+    private bool IsJobCancelledLocked(Job job)
+    {
+      return stopping || stopPending || job.CancelRequested || job.State == "cancelled";
+    }
+
+    // reserve an already loaded model without a job (fast path): only when nothing is
+    // queued, no load is running and the live probe says this exact preset is served
+    private bool TryReserveDirect(ProbeResult p, Spec spec)
+    {
+      lock (gate) {
+        if (stopping || stopPending || activeJob != null || queue.Count != 0 || customLoaded) return false;
+        if (p == null || !p.Loaded || p.Id != spec.Canonical) return false;
+        if (spec.Context > 0 && p.Context > 0 && p.Context != spec.Context) return false;
+        if (!string.Equals(loadedDone, spec.Preset, StringComparison.OrdinalIgnoreCase)) return false;
+        forwarding++;
+        lastActivity = DateTime.UtcNow.Ticks;
+        return true;
+      }
+    }
+
+    // manual warm-up of the loaded engine must not race a worker switch
+    private bool TryReserveWarmup(string canonical)
+    {
+      lock (gate) {
+        if (stopping || stopPending || activeJob != null || queue.Count != 0 || customLoaded) return false;
+        if (string.IsNullOrEmpty(loadedDone) || !string.Equals(loadedCanonical, canonical, StringComparison.Ordinal)) return false;
+        forwarding++;
+        lastActivity = DateTime.UtcNow.Ticks;
+        return true;
       }
     }
 
     private string Wanted()
     {
-      lock (gate) { return wanted; }
+      lock (gate) {
+        if (activeJob != null) return activeJob.Preset;
+        if (queue.Count > 0) return queue[0].Preset;
+        return loadedDone;
+      }
     }
 
     // one consistent view of the engine state: every getter, the catalog and the UI
@@ -342,7 +465,9 @@ namespace StrataManager
     {
       lock (gate) {
         State s = new State();
-        s.Wanted = wanted;
+        s.Wanted = activeJob != null ? activeJob.Preset : (queue.Count > 0 ? queue[0].Preset : loadedDone);
+        s.Queued = new List<string>();
+        foreach (Job j in queue) s.Queued.Add(j.Preset);
         s.LoadedDone = loadedDone;
         s.LoadedCanonical = loadedCanonical;
         s.LoadedCtx = loadedCtx;
@@ -360,6 +485,7 @@ namespace StrataManager
     internal sealed class State
     {
       public string Wanted;
+      public List<string> Queued;
       public string LoadedDone;
       public string LoadedCanonical;
       public int LoadedCtx;
@@ -395,150 +521,177 @@ namespace StrataManager
       return s < 0 ? 0 : s;
     }
 
-    private enum WaitOutcome { Loaded, Timeout, Superseded }
+    private enum WaitStatus { Ready, QueueTimeout, LoadTimeout, Failed, Cancelled }
 
-    // waits on the queue entry RequestModel/RequestCustom already installed.
-    // It must never write `wanted`: last-request-wins is decided synchronously in
-    // RequestModel, not by whichever waiter thread happens to run first.
-    private WaitOutcome WaitCurrent(string preset, int timeoutMs)
+    private sealed class WaitResult
     {
-      lock (gate) {
-        int start = Environment.TickCount; // wrap-safe elapsed arithmetic
-        while (true) {
-          // a custom card under a different preset does not count as this model loaded
-          if (loadedDone == preset && !customLoaded) return WaitOutcome.Loaded;
-          // another request (or a stop) replaced the queue: this wait is no longer
-          // responsible for the engine, so it must not report a swap failure
-          if (wanted != preset) return WaitOutcome.Superseded;
-          int rem = timeoutMs - unchecked(Environment.TickCount - start);
-          if (rem <= 0) return WaitOutcome.Timeout;
-          Monitor.Wait(gate, rem);
-        }
-      }
+      public WaitStatus Status;
+      public string Error = "";
+      public int Seconds;
     }
 
-    // did a stop/idle eviction cancel the engine while this transition was running?
-    // the CLI call cannot be interrupted, but its result must not resurrect state the
-    // user already cleared
-    private bool Cancelled(string preset)
+    // caller must hold `gate`: publish the result to waiters. On success the waiters
+    // are converted to `forwarding` reservations atomically, so the worker cannot
+    // claim the next job and switch away before they enter Forward.
+    private void FinishActiveJobLocked(Job job, bool ok, string error)
     {
-      // stopPending covers a Stop that arrived while the worker already holds
-      // swapGate and is about to call Eng.Start: the load must not start after it
-      lock (gate) return stopping || stopPending || (active == preset && loadedDone == null && wanted == null);
+      activeJob = null;
+      active = null;
+      EndPhaseLocked();
+      if (ok) {
+        job.State = "ready";
+        job.Error = "";
+        forwarding += job.Waiters;
+        job.Waiters = 0;
+      } else {
+        job.State = "failed";
+        job.Error = string.IsNullOrEmpty(error) ? "engine did not report the model loaded" : error;
+      }
+      Monitor.PulseAll(gate);
+    }
+
+    // caller must hold `gate`: cancel/discard the active transition
+    private void ClearActiveCancelledLocked(Job job)
+    {
+      loadedDone = null;
+      loadedCanonical = null;
+      loadedCtx = 0;
+      loadedImage = false;
+      customLoaded = false;
+      job.State = "cancelled";
+      job.Error = "cancelled";
+      job.CancelRequested = true;
+      activeJob = null;
+      active = null;
+      EndPhaseLocked();
+      Monitor.PulseAll(gate);
     }
 
     private void WorkerLoop()
     {
       while (true) {
-        string target;
+        Job job;
         lock (gate) {
           if (stopping) return;
-          target = wanted;
-          // nothing to do (no request, or the engine already serves it): sleep on the
-          // gate instead of spinning, one wake-up per timeout
-          if (target == null || target == loadedDone) Monitor.Wait(gate, 2000);
+          while (!stopping && (queue.Count == 0 || stopPending)) Monitor.Wait(gate, 2000);
           if (stopping) return;
-          // claim the transition: a stop that arrives while we load below checks
-          // this field instead of clearing `wanted` out from under us
-          if (target != null && target != loadedDone) {
-            active = target;
-            BeginPhaseLocked("loading", target);
-          }
-        }
-        if (target == null) { Thread.Sleep(300); continue; }
-        Spec spec = FindByPreset(target);
-        if (spec == null) {
-          lock (gate) { wanted = null; active = null; EndPhaseLocked(); Monitor.PulseAll(gate); }
-          Thread.Sleep(300);
-          continue;
-        }
-        // one transition at a time: custom launches, idle eviction and stops queue here
-        // instead of racing the stop/start below
-        lock (swapGate) {
-          // re-read the queue under the gate we are about to act on: while we waited
-          // for swapGate a stop may have cleared `wanted` or a newer request replaced
-          // it — acting on the stale `target` would resurrect a stopped engine
-          lock (gate) {
-            if (stopping) return;
-            if (wanted == null) { active = null; EndPhaseLocked(); Monitor.PulseAll(gate); continue; }
-            if (wanted != target) {
-              target = wanted;
-              if (target == loadedDone) { active = null; EndPhaseLocked(); Monitor.PulseAll(gate); continue; }
-              active = target;
-              // a newer request replaced the queued one: its clock starts now
-              BeginPhaseLocked("loading", target);
-            }
-          }
-          spec = FindByPreset(target);
-          if (spec == null) {
-            lock (gate) { wanted = null; active = null; EndPhaseLocked(); Monitor.PulseAll(gate); }
-            Thread.Sleep(300);
+          job = queue[0];
+          // the engine already serves this exact preset: close the job without a
+          // transition. This is allowed even while other streams are forwarding.
+          if (!job.Force && !job.Custom && !customLoaded &&
+              string.Equals(loadedDone, job.Preset, StringComparison.OrdinalIgnoreCase)) {
+            queue.RemoveAt(0);
+            job.State = "ready";
+            forwarding += job.Waiters;
+            job.Waiters = 0;
+            Monitor.PulseAll(gate);
             continue;
           }
-          bool force;
+          if (forwarding > 0) {
+            if (!job.WaitLogged) {
+              job.WaitLogged = true;
+              LogLine("queue " + job.Preset + " waits for " + forwarding + " active request(s)");
+            }
+            Monitor.Wait(gate, 2000);
+            continue;
+          }
+        }
+        // one transition at a time: custom launches, idle eviction and stops queue
+        // here instead of racing the stop/start below
+        lock (swapGate) {
+          Spec spec;
           long startGen;
           lock (gate) {
-            if (Cancelled(target)) { active = null; EndPhaseLocked(); Monitor.PulseAll(gate); continue; }
-            force = forceStop; forceStop = false;
+            if (stopping) return;
+            if (queue.Count == 0 || stopPending || forwarding > 0) continue;
+            job = queue[0];
+            if (!job.Force && !job.Custom && !customLoaded &&
+                string.Equals(loadedDone, job.Preset, StringComparison.OrdinalIgnoreCase)) {
+              queue.RemoveAt(0);
+              job.State = "ready";
+              forwarding += job.Waiters;
+              job.Waiters = 0;
+              Monitor.PulseAll(gate);
+              continue;
+            }
+            spec = job.Custom ? job.Spec : FindByPreset(job.Preset);
+            if (spec == null) {
+              queue.RemoveAt(0);
+              job.State = "failed";
+              job.Error = "unknown preset";
+              LogLine((job.Custom ? "custom launch " : "switch ") + job.Preset + " -> fail 0s :: unknown preset");
+              Monitor.PulseAll(gate);
+              continue;
+            }
+            queue.RemoveAt(0);
+            job.State = "loading";
+            job.LoadStartedAt = DateTime.UtcNow;
+            activeJob = job;
+            active = job.Preset;
+            BeginPhaseLocked("loading", job.Preset);
             startGen = Eng.StartGeneration();
           }
           ProbeResult p = ProbeNow();
-          if (!force && IsLoaded(p, spec)) {
-            lock (gate) {
-              if (Cancelled(target)) { active = null; EndPhaseLocked(); Monitor.PulseAll(gate); continue; }
-              loadedDone = target;
+          string target = job.Preset;
+          bool custom = job.Custom;
+          lock (gate) {
+            if (IsJobCancelledLocked(job)) {
+              LogLine((custom ? "custom launch " : "switch ") + target + " cancelled before start");
+              ClearActiveCancelledLocked(job);
+              continue;
+            }
+            bool already = !job.Force && !job.Custom && !customLoaded && p != null && p.Loaded &&
+              Serves(p, spec) &&
+              string.Equals(PresetForProbe(p), spec.Preset, StringComparison.OrdinalIgnoreCase);
+            if (already) {
+              loadedDone = spec.Preset;
               loadedCanonical = p.Id;
               loadedCtx = p.Context;
               loadedImage = p.Image;
-              active = null;
-              EndPhaseLocked();
               customLoaded = false;   // a real model is now accounted for by its preset
-              Monitor.PulseAll(gate);
+              FinishActiveJobLocked(job, true, "");
+              LogLine("loaded " + target);
+              continue;
             }
-            continue;
           }
           // p != null means the engine process is up, even when /health says it is
           // not loaded: stop it before starting, otherwise launch --restart reuses
           // the stuck process and every retry fails the same way
           if (p != null) {
             OpResult s = Eng.Stop(profileSlug);
-            LogLine("stop before switch: " + (s.Ok ? "ok" : "fail") + " " + s.Seconds + "s");
+            LogLine((custom ? "stop before custom launch: " : "stop before switch: ") + (s.Ok ? "ok" : "fail") + " " + s.Seconds + "s");
           }
-          // the engine is gone: a stop that raced us in is now done, so honour it
-          // rather than starting a model nobody waits for anymore
-          if (Cancelled(target)) {
-            LogLine("switch " + target + " cancelled before start");
-            lock (gate) { active = null; wanted = null; EndPhaseLocked(); Monitor.PulseAll(gate); }
-            continue;
+          // a stop that raced us in is now done: do not start a model nobody waits for
+          lock (gate) {
+            if (IsJobCancelledLocked(job)) {
+              LogLine((custom ? "custom launch " : "switch ") + target + " cancelled before start");
+              ClearActiveCancelledLocked(job);
+              continue;
+            }
           }
           // a fresh engine is cold: the first request after this start warms it up
           ClearWarm();
           OpResult r = Eng.Start(spec, startGen);
-          LogLine("switch " + target + " -> " + (r.Ok ? "ready" : "fail") + " " + r.Seconds + "s" +
+          LogLine((custom ? "custom launch " : "switch ") + target + " -> " + (r.Ok ? "ready" : "fail") + " " + r.Seconds + "s" +
             (r.Ok ? "" : " :: " + r.Message));
+          ProbeResult q = ProbeNow();
           lock (gate) {
             errLine = r.Ok ? "" : r.Message;
-            if (Cancelled(target)) {
-              // a stop arrived while we were loading: the engine it killed may be the
-              // one we just started, so keep the state empty and let the next request
-              // re-probe it instead of claiming this model is loaded
-              LogLine("switch " + target + " cancelled after start");
-              active = null; wanted = null;
-              loadedDone = null; loadedCanonical = null; loadedCtx = 0; loadedImage = false;
-              customLoaded = false;
-              EndPhaseLocked();
-              Monitor.PulseAll(gate);
+            if (IsJobCancelledLocked(job)) {
+              // a stop/abort arrived while we were loading: the engine it killed may
+              // be the one we just started, so keep the state empty
+              LogLine((custom ? "custom launch " : "switch ") + target + " cancelled after start");
+              ClearActiveCancelledLocked(job);
               continue;
             }
-            ProbeResult q = ProbeNow();
-            loadedDone = (q != null && q.Loaded) ? target : null;
+            bool ok = r.Ok && q != null && q.Loaded;
+            loadedDone = ok ? target : null;
             loadedCanonical = q != null ? q.Id : null;
             loadedCtx = q != null ? q.Context : 0;
             loadedImage = q != null && q.Image;
-            active = null;
-            EndPhaseLocked();
-            customLoaded = false;
-            Monitor.PulseAll(gate);
+            customLoaded = ok && custom && !job.SavedPreset;
+            FinishActiveJobLocked(job, ok, r.Ok ? "" : r.Message);
+            if (ok) LogLine("loaded " + target);
           }
           lastActivity = DateTime.UtcNow.Ticks;
         }
@@ -554,23 +707,26 @@ namespace StrataManager
     public void RequestModel(string id) { RequestModel(id, false); }
 
     // force = reload even when the engine already reports this preset as loaded
-    // (used after editing its launch parameters); the worker does the stop itself,
-    // so no separate async stop races the request
+    // (used after editing its launch parameters); the job carries Force so a restart
+    // never applies to the wrong model
     public void RestartModel(string id) { RequestModel(id, true); }
 
-    // drops a queued request without stopping the engine: the worker leaves the
-    // transition alone (and discards its result if it is already loading)
+    // drops all queued jobs (and marks the loading job so the worker discards its
+    // result when Eng.Start returns) without stopping the engine
     public bool CancelRequest()
     {
       lock (gate) {
-        if (wanted == null && active == null) return false;
-        wanted = null;
-        forceStop = false;
-        // a queued request that has not been claimed has no transition to finish;
-        // a claimed one keeps "loading" until the worker discards its result
-        if (active == null && phase == "loading") EndPhaseLocked();
+        bool had = queue.Count > 0 || (activeJob != null && activeJob.State == "loading");
+        if (queue.Count > 0) {
+          foreach (Job j in queue) {
+            j.State = "cancelled";
+            j.Error = "cancelled";
+          }
+          queue.Clear();
+        }
+        if (activeJob != null && activeJob.State == "loading") activeJob.CancelRequested = true;
         Monitor.PulseAll(gate);
-        return true;
+        return had;
       }
     }
 
@@ -579,31 +735,30 @@ namespace StrataManager
       Spec s = Find(id);
       if (s == null) { LogLine("unknown model id: " + id); return; }
       selectedId = id;
-      // last request wins: install the queue entry synchronously. Doing this
-      // inside the waiter thread let an older thread overwrite a newer request.
       lock (gate) {
-        if (force) forceStop = true;
-        wanted = s.Preset;
-        requestSeq++;
+        // already serving this preset and nothing queued: starting it again is a no-op
+        if (!force && activeJob == null && queue.Count == 0 && !customLoaded &&
+            string.Equals(loadedDone, s.Preset, StringComparison.OrdinalIgnoreCase))
+          return;
+        Job job = null;
+        if (queue.Count > 0) {
+          Job last = queue[queue.Count - 1];
+          if (!last.Custom && string.Equals(last.Preset, s.Preset, StringComparison.OrdinalIgnoreCase)) job = last;
+        } else if (!force && activeJob != null && !activeJob.Custom && activeJob.State == "loading" &&
+                   string.Equals(activeJob.Preset, s.Preset, StringComparison.OrdinalIgnoreCase)) {
+          job = activeJob;
+        }
+        if (job == null) {
+          job = new Job();
+          job.Preset = s.Preset;
+          job.Force = force;
+          queue.Add(job);
+          LogLine("queued " + s.Preset + " pos=" + queue.Count);
+        } else if (force) {
+          job.Force = true;
+        }
         Monitor.PulseAll(gate);
       }
-      Thread t = new Thread(delegate() {
-        int start = Environment.TickCount;
-        WaitOutcome o = WaitCurrent(s.Preset, Cfg.SwapTimeoutSeconds * 1000);
-        int secs = unchecked(Environment.TickCount - start) / 1000;
-        if (o == WaitOutcome.Loaded) LogLine("loaded " + s.Preset);
-        else if (o == WaitOutcome.Timeout)
-          LogLine("switch did not finish for " + s.Preset + " after " + secs + "s");
-        else {
-          // last-request-wins: the queued request was replaced, not failed
-          string now = Wanted();
-          LogLine(now == null
-            ? "switch to " + s.Preset + " cancelled"
-            : "switch to " + s.Preset + " superseded by " + now);
-        }
-      });
-      t.IsBackground = true;
-      t.Start();
     }
 
     // the stop spawns the CLI and takes ~5-10 s: run it off the caller (UI) thread.
@@ -619,8 +774,16 @@ namespace StrataManager
       lock (gate) {
         if (stopPending) return;
         stopPending = true;
-        loading = phase == "loading" || active != null;
-        stopPreset = loadedDone ?? active ?? phasePreset ?? wanted ?? "";
+        loading = activeJob != null && activeJob.State == "loading";
+        stopPreset = loadedDone ?? active ?? (queue.Count > 0 ? queue[0].Preset : null) ?? phasePreset ?? "";
+        if (activeJob != null) activeJob.CancelRequested = true;
+        if (queue.Count > 0) {
+          foreach (Job j in queue) {
+            j.State = "cancelled";
+            j.Error = "stopped";
+          }
+          queue.Clear();
+        }
         Monitor.PulseAll(gate);
       }
       if (loading) Eng.AbortStart();
@@ -637,7 +800,7 @@ namespace StrataManager
       lock (gate) {
         // capture the model before the CLI clears the engine: the unloading strip
         // must keep naming what is being stopped, not show an empty "stopping …"
-        unloadPreset = loadedDone ?? active ?? wanted ?? stopPreset ?? "";
+        unloadPreset = loadedDone ?? active ?? stopPreset ?? (queue.Count > 0 ? queue[0].Preset : null) ?? "";
         BeginPhaseLocked("unloading", unloadPreset);
         stopPending = true;
         Monitor.PulseAll(gate);
@@ -650,18 +813,19 @@ namespace StrataManager
         loadedCtx = 0;
         loadedImage = false;
         customLoaded = false;
-        wanted = null;
+        activeJob = null;
         active = null;          // we hold swapGate: no transition can run in parallel anymore
-        forceStop = false;
+        foreach (Job j in queue) {
+          j.State = "cancelled";
+          j.Error = "stopped";
+        }
+        queue.Clear();
         EndPhaseLocked();
         stopPending = false;
         stopPreset = "";
         errLine = r.Ok ? "" : "stop: " + r.Message;
         Monitor.PulseAll(gate);
       }
-      // the CLI may keep an entry for a profile that is not listening anymore: clear it
-      // so a stale record cannot re-arm `wanted` and make the worker load in a loop
-      lock (gate) { wanted = null; active = null; forceStop = false; }
       // status probe spawns the CLI (up to ~10 s): keep it off the caller thread
       ThreadPool.QueueUserWorkItem(delegate(object o) { try { StatusTick(); } catch { } });
     }
@@ -691,10 +855,16 @@ namespace StrataManager
     public bool IdleOn { get { return idleEnabled; } }
     public int IdleMin { get { return idleMinutes; } }
 
+    private bool IdleBlockedLocked()
+    {
+      return loadedDone == null || inFlight > 0 || forwarding > 0 || queue.Count > 0 ||
+             activeJob != null || stopPending;
+    }
+
     public void IdleTick()
     {
       if (!idleEnabled) return;
-      lock (gate) { if (loadedDone == null || inFlight > 0) return; }
+      lock (gate) { if (IdleBlockedLocked()) return; }
       // a swap in progress owns the engine: skip this tick, retry on the next
       if (!Monitor.TryEnter(swapGate)) return;
       try {
@@ -702,7 +872,7 @@ namespace StrataManager
         // for swapGate owns the engine and must not be evicted mid-prefill/mid-decode
         double idleMin;
         lock (gate) {
-          if (inFlight > 0) return;
+          if (IdleBlockedLocked()) return;
           idleMin = (DateTime.UtcNow.Ticks - lastActivity) / 600000000.0;
           if (idleMin < idleMinutes) return;
         }
@@ -726,6 +896,17 @@ namespace StrataManager
         if (inFlight > 0) inFlight--;
         // the idle countdown starts when the model goes idle: a request that just
         // finished a 20-minute prefill must not be evicted by the next tick
+        lastActivity = DateTime.UtcNow.Ticks;
+        Monitor.PulseAll(gate);
+      }
+    }
+
+    // releases the engine reservation taken by TryReserveDirect/TryReserveWarmup or
+    // reserved atomically when a job became ready; wakes the worker to re-check queue
+    public void EndForward()
+    {
+      lock (gate) {
+        if (forwarding > 0) forwarding--;
         lastActivity = DateTime.UtcNow.Ticks;
         Monitor.PulseAll(gate);
       }
@@ -1112,6 +1293,19 @@ namespace StrataManager
         byPreset.Remove(s.Preset);
         wasLoaded = loadedDone == s.Preset && !customLoaded;
         if (selectedId == s.Id) selectedId = Specs.Count > 0 ? Specs[0].Id : "";
+        // a queued job for this exact preset would keep waiting for a model that no
+        // longer exists: fail it now instead of letting the worker discover it later
+        for (int i = queue.Count - 1; i >= 0; i--) {
+          if (string.Equals(queue[i].Preset, s.Preset, StringComparison.OrdinalIgnoreCase)) {
+            Job j = queue[i];
+            j.State = "cancelled";
+            j.Error = "model deleted";
+            queue.RemoveAt(i);
+          }
+        }
+        if (activeJob != null && string.Equals(activeJob.Preset, s.Preset, StringComparison.OrdinalIgnoreCase))
+          activeJob.CancelRequested = true;
+        Monitor.PulseAll(gate);
         try { Loader.SaveConfig(Cfg); }
         catch (Exception e) { return "write failed: " + e.Message; }
         SaveGroupsNow();
@@ -1211,71 +1405,19 @@ namespace StrataManager
       // a card without --save-preset starts an engine nothing can switch back to by
       // name, so its preset must not be advertised as a loaded model
       bool savedPreset = c.Preset.Length > 0;
-      // hand the queue to this card synchronously, exactly like RequestModel: a
-      // newer model request must win even if this thread has not run yet
-      long seq;
+      // queue the custom launch synchronously: it follows normal FIFO order and the
+      // worker owns the stop/start transition under swapGate
       lock (gate) {
-        wanted = spec.Preset;
-        requestSeq++;
-        seq = requestSeq;
+        Job job = new Job();
+        job.Preset = spec.Preset;
+        job.Force = true;
+        job.Custom = true;
+        job.SavedPreset = savedPreset;
+        job.Spec = spec;
+        queue.Add(job);
+        LogLine("queued " + spec.Preset + " pos=" + queue.Count + " (custom launch)");
         Monitor.PulseAll(gate);
       }
-      Thread t = new Thread(delegate() {
-        // serialize with the worker swap loop and idle eviction: no parallel
-        // stop/start of the engine
-        lock (swapGate) {
-          long startGen;
-          lock (gate) {
-            if (stopping) return;
-            // a newer request owns the queue: leave active/phase alone so the
-            // worker can serve that request instead
-            if (wanted != spec.Preset || requestSeq != seq) return;
-            if (Cancelled(spec.Preset)) { active = null; EndPhaseLocked(); Monitor.PulseAll(gate); return; }
-            active = spec.Preset;
-            BeginPhaseLocked("loading", spec.Preset);
-            startGen = Eng.StartGeneration();
-          }
-          ProbeResult p = ProbeNow();
-          // any live engine (including a running but unloaded one) must be stopped
-          // before a custom launch: launch --restart would otherwise reuse it
-          if (p != null) {
-            OpResult s = Eng.Stop(profileSlug);
-            LogLine("stop before custom launch: " + (s.Ok ? "ok" : "fail") + " " + s.Seconds + "s");
-          }
-          if (Cancelled(spec.Preset)) {
-            LogLine("custom launch " + spec.Preset + " cancelled before start");
-            lock (gate) { active = null; wanted = null; EndPhaseLocked(); Monitor.PulseAll(gate); }
-            return;
-          }
-          // a fresh engine is cold: the first request after this start warms it up
-          ClearWarm();
-          OpResult r = Eng.Start(spec, startGen);
-          LogLine("custom launch " + spec.Preset + " -> " + (r.Ok ? "ready" : "fail") + " " + r.Seconds + "s" +
-            (r.Ok ? "" : " :: " + r.Message));
-          lock (gate) { errLine = r.Ok ? "" : r.Message; }
-          if (Cancelled(spec.Preset)) {
-            LogLine("custom launch " + spec.Preset + " cancelled after start");
-            lock (gate) { active = null; wanted = null; EndPhaseLocked(); Monitor.PulseAll(gate); }
-            return;
-          }
-          ProbeResult q = ProbeNow();
-          lock (gate) {
-            // a model requested while this card was starting owns the state: leave
-            // `wanted` for the worker instead of silently dropping that request
-            if (wanted == spec.Preset && requestSeq == seq) wanted = null;
-            loadedDone = r.Ok ? spec.Preset : null;
-            loadedCanonical = q != null ? q.Id : null;
-            loadedCtx = q != null ? q.Context : 0;
-            loadedImage = q != null && q.Image;
-            customLoaded = r.Ok && !savedPreset;
-            active = null;
-            EndPhaseLocked();
-            Monitor.PulseAll(gate);
-          }
-        }
-      });
-      t.IsBackground = true;
-      t.Start();
     }
   }
 }
